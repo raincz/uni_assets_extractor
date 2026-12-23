@@ -16,14 +16,9 @@ md-5 = "0.11"
 sha2 = "0.11"
 # The manifest types derive these, so a game can load them from any format.
 serde = { version = "1", features = ["derive"] }
-# `Manifest::from_toml` and the CLI's `scan`/`describe`.
-toml = { version = "1", optional = true }
-
-[features]
-default = ["toml"]
-toml = ["dep:toml"]
+# TOML manifests (`Manifest::from_toml`) and the store's index.
+toml = "1"
 
 [[bin]]
 name = "uniextract"
 path = "src/bin/uniextract.rs"
-required-features = ["toml"]

@@ -2,7 +2,7 @@
 //! each, how good each is, and the sets of them the game can run from.
 //!
 //! Plain data: build it in code, or load it from any serde format ([`Manifest::from_toml`]
-//! with the `toml` feature). [`Manifest::validate`] catches the game's own mistakes (unknown
+//! for TOML). [`Manifest::validate`] catches the game's own mistakes (unknown
 //! ids, malformed hashes) before any player's media is looked at.
 
 use crate::{Error, Result};
@@ -142,6 +142,11 @@ impl KnownMedium {
     /// checked by the MD5 the medium records when it records one (no reading needed to
     /// check them later), else by SHA-256. Trim what the game doesn't need before use.
     pub fn describe(id: &str, m: &crate::Medium) -> Result<KnownMedium> {
+        let mut meter = crate::medium::Meter {
+            progress: &mut crate::Quiet,
+            done: 0,
+            total: 0,
+        };
         let mut variants = Vec::new();
         let pieces = m.container();
         if !pieces.is_empty() {
@@ -155,7 +160,7 @@ impl KnownMedium {
                         path: Some(label),
                         size: *size,
                         md5: None,
-                        sha256: Some(p.digest()?.sha256),
+                        sha256: Some(p.digest(&mut meter)?.sha256),
                     })
                 })
                 .collect::<Result<_>>()?;
@@ -168,7 +173,7 @@ impl KnownMedium {
             .map(|(i, e)| {
                 let (md5, sha256) = match &e.md5 {
                     Some(md5) => (Some(md5.clone()), None),
-                    None => (None, Some(m.digest(i)?.sha256)),
+                    None => (None, Some(m.digest(i, &mut meter)?.sha256)),
                 };
                 Ok(FileCheck {
                     path: Some(e.path.clone()),
@@ -197,7 +202,6 @@ impl KnownMedium {
 
 impl Manifest {
     /// Parse a TOML manifest and validate it.
-    #[cfg(feature = "toml")]
     pub fn from_toml(text: &str) -> Result<Manifest> {
         let m: Manifest = toml::from_str(text).map_err(|e| Error::Manifest(e.to_string()))?;
         m.validate()?;
@@ -205,7 +209,6 @@ impl Manifest {
     }
 
     /// The manifest as TOML.
-    #[cfg(feature = "toml")]
     pub fn to_toml(&self) -> String {
         toml::to_string_pretty(self).expect("a manifest always serialises")
     }

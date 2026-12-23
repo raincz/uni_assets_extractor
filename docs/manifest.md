@@ -80,7 +80,7 @@ of a byte range of a file or audio track (one port recognises a damaged rip by t
 ## The manifest
 
 Plain data (`src/manifest.rs`): Rust values a game can build in code, serde-derived so any
-format loads it; `Manifest::from_toml` with the `toml` feature (on by default). In TOML:
+format loads it; `Manifest::from_toml` for TOML. In TOML:
 
 ```toml
 [[medium]]
@@ -141,15 +141,27 @@ that returns a verdict or nothing. Not built until a game needs it.
   that match nothing known (with why, if they could not be read), and every set: the first
   satisfied alternative and which found medium fills each role, or what each alternative
   lacks. A medium matched by its container is not looked into.
-- `Store::open(dir, &manifest)` then `store.status() -> Status`: per set, satisfied or not,
-  by which alternative, with verdicts and notes, or what is missing. Fast: the store keeps a
-  small index (path, size, modification time, hashes, recognised ids) and trusts it while
-  size and time match; files dropped in by hand are scanned on the next call.
-- `store.verify(progress)`: the full check: every hash, every checksum the media carry.
-- `store.import(&report, choice, progress)`: copy the chosen media in as they are (the EXE
-  and its slices, the cue and its image, the disks), staged, read back, swapped in; then the
-  index is updated. Stored names are the originals under a folder per known medium, unless
-  the manifest names them.
+- `Store::open(dir, &manifest)` (built): the game's data folder. Every top-level item in
+  it (file or folder) is a candidate, recognised by content, so media dropped in by hand
+  count; items starting with `.` are the crate's own and never candidates.
+- `store.status() -> Report` (built): what the store holds and which sets it satisfies,
+  quickly. The index (`.uniextract-index.toml`) keeps each candidate's scan result, keyed by
+  its files' paths, sizes and modification times and by the manifest's hash; only changed
+  candidates are scanned again, and a new manifest (a game update) rescans everything once.
+- `store.verify(progress) -> Report` (built): every candidate scanned again, thoroughly:
+  every expected file hashed from its bytes, not from the checksums a medium records, so
+  the medium's own checks (GOG's part and file MD5s) run too. A container matched exactly
+  is proven by its hash already. Damage found lands in `Found::problems` (such a medium
+  fills no role) and stays in the index until the files change.
+- `store.import(&report, &chosen, replace, progress) -> Report` (built): copy the chosen
+  found media in as they are (`Found::files`: the EXE, a folder's tree; later an EXE and its
+  slices, a cue sheet and its image) to `<store>/<medium id>/`, original names kept. Each is
+  staged in `.import-<id>/`, must scan back as the same medium recognised the same way, and
+  only then replaces what was under that id (`Error::Exists` unless `replace`). Byte
+  progress, cancellation, a player-worded message when the disk is full. Returns the new
+  status. A medium found nested inside another is stored as its outermost files under its
+  own id; a game should import the outer medium when the manifest knows it. Naming the
+  stored files (one port gives installers fixed names) waits until a game needs it.
 - `store.view(set) -> View`: `read(path)`, `open(path) -> impl Read`, `exists`, `list`,
   and for disc images their audio tracks as PCM.
 
@@ -162,7 +174,7 @@ the game asks for another; combining pieces from several copies stays the game's
    2026-12-23; nested media are read into memory for now (fine for an installer in a
    folder, heavy for a 400 MB disc image in an installer: revisit with M3).
 2. Manifest types, `scan` and the report. Done 2026-12-23.
-3. `Store`: index, status, verify, import.
+3. `Store`: index, status, verify, import. Done 2026-12-23.
 4. `View`: mounts, shadowing, aliases, case-insensitive lookup.
 5. Disc images (roadmap M3) as further medium kinds; one port can adopt the whole API then,
    as both its games run from CD images. ADF and Atari ST (M5) for the other port.

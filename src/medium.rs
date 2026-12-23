@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// What kind of medium it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Kind {
     /// A GOG offline installer (Inno Setup with GOG's file hooks).
     GogInstaller,
@@ -236,9 +237,10 @@ impl Medium {
     }
 
     /// The hashes of entry `i`, read in full (so the medium's own checks run too).
-    pub(crate) fn digest(&self, i: usize) -> Result<Digests> {
+    pub(crate) fn digest(&self, i: usize, meter: &mut Meter) -> Result<Digests> {
         let mut h = Hasher::default();
-        self.unpack(i, &mut h, &mut Quiet, &mut 0, self.entries()[i].size)?;
+        let total = meter.total;
+        self.unpack(i, &mut h, meter.progress, &mut meter.done, total)?;
         Ok(h.finish())
     }
 
@@ -299,6 +301,19 @@ impl std::fmt::Debug for Medium {
     }
 }
 
+/// Byte progress across many reads: the caller's [`Progress`], with the running count.
+pub(crate) struct Meter<'p> {
+    pub progress: &'p mut dyn Progress,
+    pub done: u64,
+    pub total: u64,
+}
+
+impl Meter<'_> {
+    pub fn cancelled(&self) -> bool {
+        self.progress.cancelled()
+    }
+}
+
 /// Where a container's bytes are.
 pub(crate) enum Piece<'a> {
     File(&'a Path),
@@ -306,13 +321,33 @@ pub(crate) enum Piece<'a> {
 }
 
 impl Piece<'_> {
-    pub fn digest(&self) -> Result<Digests> {
+    pub fn digest(&self, meter: &mut Meter) -> Result<Digests> {
         let mut h = Hasher::default();
+        let total = meter.total;
         match self {
             Piece::File(p) => {
-                std::io::copy(&mut std::fs::File::open(p)?, &mut h)?;
+                let mut f = std::fs::File::open(p)?;
+                pump(
+                    &mut f,
+                    &mut h,
+                    meter.progress,
+                    &mut meter.done,
+                    total,
+                    &mut |_| {},
+                    &|e| Error::Io(e),
+                )?;
             }
-            Piece::Bytes(b) => h.write_all(b)?,
+            Piece::Bytes(b) => {
+                pump(
+                    &mut &b[..],
+                    &mut h,
+                    meter.progress,
+                    &mut meter.done,
+                    total,
+                    &mut |_| {},
+                    &|e| Error::Io(e),
+                )?;
+            }
         }
         Ok(h.finish())
     }

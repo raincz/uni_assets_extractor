@@ -46,7 +46,11 @@ sets it can run from ([docs/manifest.md](docs/manifest.md)):
 ```rust
 let manifest = uni_assets_extractor::Manifest::from_toml(include_str!("media.toml"))?;
 let report = uni_assets_extractor::scan("/path/the/player/picked".as_ref(), &manifest)?;
-if report.sets[0].satisfied() { /* import report.found[..].files as they are */ }
+let mut store = uni_assets_extractor::Store::open("gamedata".as_ref(), &manifest)?;
+if !store.status()?.sets[0].satisfied() {
+    // offer an import: the media are copied in as they are, checked, then swapped in
+    store.import(&report, &[0], false, &mut uni_assets_extractor::Quiet)?;
+}
 ```
 
 Command line:
@@ -55,6 +59,8 @@ Command line:
 - `uniextract extract <MEDIUM> [--in <ENTRY>]... <DIR>`
 - `uniextract describe <MEDIUM> [--in <ENTRY>]... <ID>`: the medium as a manifest entry
 - `uniextract scan <MANIFEST.toml> <PATH>`: what PATH holds, against the manifest
+- `uniextract status|verify <MANIFEST.toml> <STORE>`: what a game's data folder holds
+- `uniextract import <MANIFEST.toml> <STORE> <PATH> [--replace]`: copy PATH's usable media in
 
 ## Tests
 

@@ -4,22 +4,28 @@
 //!        uniextract extract <MEDIUM> [--in <ENTRY>]... <DIR>
 //!        uniextract describe <MEDIUM> [--in <ENTRY>]... <ID>
 //!        uniextract scan <MANIFEST.toml> <PATH>
+//!        uniextract status|verify <MANIFEST.toml> <STORE>
+//!        uniextract import <MANIFEST.toml> <STORE> <PATH> [--replace]
 //!
 //! MEDIUM: a GOG offline installer (`setup_*.exe`), another Inno installer, or a folder.
 //! `--in ENTRY` opens an entry of it as a medium in turn (an installer in a folder), and can
 //! repeat. `describe` prints the medium as a manifest entry (TOML) under the id given, for a
 //! game's maintainer to trim; `scan` reports what PATH holds against a manifest
-//! (docs/manifest.md).
+//! (docs/manifest.md). `status` and `verify` report what a game's data folder (STORE) holds,
+//! quickly or with every hash and checksum; `import` copies every usable medium PATH holds
+//! into STORE as it is (the outermost, when one holds another).
 
 use std::path::Path;
 use std::process::ExitCode;
 use uni_assets_extractor::manifest::KnownMedium;
-use uni_assets_extractor::{Manifest, MatchedBy, Medium, Progress, Report};
+use uni_assets_extractor::{Manifest, MatchedBy, Medium, Progress, Report, Store};
 
 const USAGE: &str = "usage: uniextract list <MEDIUM> [--in <ENTRY>]...
        uniextract extract <MEDIUM> [--in <ENTRY>]... <DIR>
        uniextract describe <MEDIUM> [--in <ENTRY>]... <ID>
-       uniextract scan <MANIFEST.toml> <PATH>";
+       uniextract scan <MANIFEST.toml> <PATH>
+       uniextract status|verify <MANIFEST.toml> <STORE>
+       uniextract import <MANIFEST.toml> <STORE> <PATH> [--replace]";
 
 struct Dots {
     last: u64,
@@ -67,7 +73,10 @@ fn print_report(r: &Report) {
         }
     }
     for u in &r.unrecognised {
-        println!("unrecognised {}: {}", u.kind.label(), u.at.join(" → "));
+        let kind = u
+            .kind
+            .map_or("not a medium this version reads", |k| k.label());
+        println!("unrecognised ({kind}): {}", u.at.join(" → "));
         for p in &u.problems {
             println!("  problem: {p}");
         }
@@ -98,18 +107,81 @@ fn print_report(r: &Report) {
     }
 }
 
+fn load(manifest: &str) -> Result<Manifest, String> {
+    let text = std::fs::read_to_string(manifest).map_err(|e| format!("{manifest}: {e}"))?;
+    Manifest::from_toml(&text).map_err(|e| format!("{manifest}: {e}"))
+}
+
+/// The usable media found, the outermost only where several share the same files.
+fn importable(r: &Report) -> Vec<usize> {
+    let mut picks: Vec<usize> = Vec::new();
+    for (i, f) in r.found.iter().enumerate() {
+        if !f.usable() {
+            continue;
+        }
+        match picks.iter().position(|&p| r.found[p].files == f.files) {
+            Some(k) if f.at.len() < r.found[picks[k]].at.len() => picks[k] = i,
+            Some(_) => {}
+            None => picks.push(i),
+        }
+    }
+    picks
+}
+
 fn run(args: &[String]) -> Result<(), String> {
     let (cmd, rest) = args.split_first().ok_or(USAGE)?;
-    if cmd == "scan" {
-        let [manifest, path] = rest else {
-            return Err(USAGE.into());
-        };
-        let text = std::fs::read_to_string(manifest).map_err(|e| format!("{manifest}: {e}"))?;
-        let manifest = Manifest::from_toml(&text).map_err(|e| e.to_string())?;
-        let report = uni_assets_extractor::scan(Path::new(path), &manifest)
-            .map_err(|e| format!("{path}: {e}"))?;
-        print_report(&report);
-        return Ok(());
+    match (cmd.as_str(), rest) {
+        ("scan", [manifest, path]) => {
+            let report = uni_assets_extractor::scan(Path::new(path), &load(manifest)?)
+                .map_err(|e| format!("{path}: {e}"))?;
+            print_report(&report);
+            return Ok(());
+        }
+        ("status" | "verify", [manifest, store]) => {
+            let mut s =
+                Store::open(Path::new(store), &load(manifest)?).map_err(|e| e.to_string())?;
+            let report = if cmd == "status" {
+                s.status()
+            } else {
+                s.verify(&mut Dots { last: 0 })
+            }
+            .map_err(|e| e.to_string())?;
+            if cmd == "verify" {
+                eprintln!();
+            }
+            print_report(&report);
+            return Ok(());
+        }
+        ("import", [manifest, store, path, flags @ ..]) => {
+            let replace = match flags {
+                [] => false,
+                [f] if f == "--replace" => true,
+                _ => return Err(USAGE.into()),
+            };
+            let manifest = load(manifest)?;
+            let report = uni_assets_extractor::scan(Path::new(path), &manifest)
+                .map_err(|e| format!("{path}: {e}"))?;
+            let picks = importable(&report);
+            if picks.is_empty() {
+                print_report(&report);
+                return Err(format!("{path}: nothing usable to import"));
+            }
+            for &i in &picks {
+                eprintln!(
+                    "importing {} from {}",
+                    report.found[i].id,
+                    report.found[i].location()
+                );
+            }
+            let mut s = Store::open(Path::new(store), &manifest).map_err(|e| e.to_string())?;
+            let status = s
+                .import(&report, &picks, replace, &mut Dots { last: 0 })
+                .map_err(|e| e.to_string())?;
+            eprintln!();
+            print_report(&status);
+            return Ok(());
+        }
+        _ => {}
     }
     let (m, rest) = open(rest)?;
     match (cmd.as_str(), rest) {

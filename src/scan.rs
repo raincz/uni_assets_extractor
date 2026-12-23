@@ -6,8 +6,9 @@
 //! then filled from what was recognised.
 
 use crate::manifest::{FileCheck, KnownMedium, Manifest, Verdict};
-use crate::medium::may_be_medium;
-use crate::{Digests, Error, Kind, Medium, Result};
+use crate::medium::{Meter, may_be_medium};
+use crate::{Digests, Error, Kind, Medium, Quiet, Result};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -26,7 +27,7 @@ pub struct Report {
 }
 
 /// A known medium, recognised.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Found {
     /// The known medium's id and title.
     pub id: String,
@@ -38,16 +39,18 @@ pub struct Found {
     pub verdict: Verdict,
     /// Worth telling the player (a variant's note), never blocking.
     pub notes: Vec<String>,
-    /// For a resemblance: what differs from the known medium.
+    /// What is wrong: for a resemblance, what differs from the known medium; for a
+    /// recognised medium, damage a thorough check found (`Store::verify`).
     pub problems: Vec<String>,
     /// The files on disk that hold it: what an import copies as they are.
     pub files: Vec<PathBuf>,
 }
 
 impl Found {
-    /// Recognised (not only resembled) and not known to be unusable: it can fill a role.
+    /// Recognised (not only resembled), not known to be unusable, not damaged: it can fill
+    /// a role.
     pub fn usable(&self) -> bool {
-        self.by != MatchedBy::Resembles && self.verdict.is_usable()
+        self.by != MatchedBy::Resembles && self.verdict.is_usable() && self.problems.is_empty()
     }
 
     /// `at` as one line: `path → entry → entry`.
@@ -57,7 +60,8 @@ impl Found {
 }
 
 /// How a known medium was recognised.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum MatchedBy {
     /// Its whole container matched this variant (index into `variants`).
     Container { variant: usize },
@@ -67,11 +71,12 @@ pub enum MatchedBy {
     Resembles,
 }
 
-/// A medium that matched nothing known.
-#[derive(Debug, Clone)]
+/// A medium that matched nothing known, or a file that could not be read as one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unrecognised {
     pub at: Vec<String>,
-    pub kind: Kind,
+    /// None: it could not be opened as a medium at all (see `problems`).
+    pub kind: Option<Kind>,
     /// Why it could not be read through, when it could not (a damaged installer).
     pub problems: Vec<String>,
 }
@@ -107,40 +112,78 @@ pub struct RoleStatus {
 
 /// Open `path` and report which known media it holds and which sets they satisfy.
 pub fn scan(path: &Path, manifest: &Manifest) -> Result<Report> {
+    let mut meter = Meter {
+        progress: &mut Quiet,
+        done: 0,
+        total: 0,
+    };
+    let (found, unrecognised) = candidate(path, manifest, false, &mut meter)?;
+    Ok(Report::new(manifest, found, unrecognised))
+}
+
+impl Report {
+    pub(crate) fn new(
+        manifest: &Manifest,
+        found: Vec<Found>,
+        unrecognised: Vec<Unrecognised>,
+    ) -> Report {
+        let sets = fill_sets(manifest, &found);
+        Report {
+            found,
+            unrecognised,
+            sets,
+        }
+    }
+
+    /// The status of set `id`, if the manifest has it.
+    pub fn set(&self, id: &str) -> Option<&SetStatus> {
+        self.sets.iter().find(|s| s.id == id)
+    }
+}
+
+/// What one candidate holds. `thorough` hashes every expected file from its bytes (running
+/// the medium's own checks), where a quick scan trusts the checksums a medium records.
+pub(crate) fn candidate(
+    path: &Path,
+    manifest: &Manifest,
+    thorough: bool,
+    meter: &mut Meter,
+) -> Result<(Vec<Found>, Vec<Unrecognised>)> {
     let root = Medium::open(path)?;
     let mut s = Scan {
         manifest,
+        thorough,
+        meter,
         found: Vec::new(),
         unrecognised: Vec::new(),
     };
     s.visit(&root, vec![path.display().to_string()], &[], 0)?;
-    let sets = fill_sets(manifest, &s.found);
-    Ok(Report {
-        found: s.found,
-        unrecognised: s.unrecognised,
-        sets,
-    })
+    Ok((s.found, s.unrecognised))
 }
 
-struct Scan<'m> {
+struct Scan<'m, 'b, 'p> {
     manifest: &'m Manifest,
+    thorough: bool,
+    meter: &'b mut Meter<'p>,
     found: Vec<Found>,
     unrecognised: Vec<Unrecognised>,
 }
 
 /// One medium's hashes, computed once however many known media ask.
-struct Hashes<'a> {
+struct Hashes<'a, 'b, 'p> {
     m: &'a Medium,
+    meter: &'b mut Meter<'p>,
+    thorough: bool,
     entries: HashMap<usize, std::result::Result<Digests, String>>,
     container: Option<Vec<(u64, std::result::Result<Digests, String>)>>,
 }
 
-impl<'a> Hashes<'a> {
+impl Hashes<'_, '_, '_> {
     fn entry(&mut self, i: usize) -> std::result::Result<&Digests, &String> {
-        let m = self.m;
+        let (m, meter) = (self.m, &mut *self.meter);
         self.entries
             .entry(i)
-            .or_insert_with(|| m.digest(i).map_err(|e| e.to_string()))
+            .or_insert_with(|| m.digest(i, meter).map_err(|e| e.to_string()))
             .as_ref()
     }
 
@@ -156,10 +199,11 @@ impl<'a> Hashes<'a> {
         {
             return false;
         }
+        let meter = &mut *self.meter;
         let digests = self.container.get_or_insert_with(|| {
             pieces
                 .iter()
-                .map(|(_, size, p)| (*size, p.digest().map_err(|e| e.to_string())))
+                .map(|(_, size, p)| (*size, p.digest(meter).map_err(|e| e.to_string())))
                 .collect()
         });
         files.iter().all(|f| {
@@ -195,15 +239,18 @@ impl<'a> Hashes<'a> {
     }
 
     fn entry_matches(&mut self, i: usize, f: &FileCheck) -> std::result::Result<bool, String> {
-        // The medium's own MD5 answers an MD5-only check without reading the file.
-        if let (Some(want), None, Some(have)) = (&f.md5, &f.sha256, &self.m.entries()[i].md5) {
+        // The medium's own MD5 answers an MD5-only check without reading the file (a
+        // thorough scan reads it anyway: the record is not the bytes).
+        if let (false, Some(want), None, Some(have)) =
+            (self.thorough, &f.md5, &f.sha256, &self.m.entries()[i].md5)
+        {
             return Ok(want.eq_ignore_ascii_case(have));
         }
         self.entry(i).map(|d| f.matches(d)).map_err(Clone::clone)
     }
 }
 
-impl Scan<'_> {
+impl Scan<'_, '_, '_> {
     /// Match `m` and everything nested in it; returns the ids recognised in its subtree.
     fn visit(
         &mut self,
@@ -216,11 +263,6 @@ impl Scan<'_> {
             outer.to_vec()
         } else {
             m.files().to_vec()
-        };
-        let mut h = Hashes {
-            m,
-            entries: HashMap::new(),
-            container: None,
         };
         let found = |km: &KnownMedium, by, notes: Vec<String>, problems| Found {
             id: km.id.clone(),
@@ -235,8 +277,22 @@ impl Scan<'_> {
         };
 
         // The container: an exact release, without looking inside.
-        for km in &self.manifest.media {
-            if let Some(v) = km.variants.iter().position(|v| h.variant(&v.files)) {
+        let mut h = Hashes {
+            m,
+            meter: &mut *self.meter,
+            thorough: self.thorough,
+            entries: HashMap::new(),
+            container: None,
+        };
+        let matched = self.manifest.media.iter().find_map(|km| {
+            let v = km.variants.iter().position(|v| h.variant(&v.files))?;
+            Some((km, v))
+        });
+        if self.meter.cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if let Some((km, v)) = matched {
+            {
                 let notes = km.variants[v].note.iter().cloned().collect();
                 self.found.push(found(
                     km,
@@ -265,7 +321,7 @@ impl Scan<'_> {
                     Err(Error::Cancelled) => return Err(Error::Cancelled),
                     Err(err) => self.unrecognised.push(Unrecognised {
                         at,
-                        kind: m.kind(),
+                        kind: None,
                         problems: vec![err.to_string()],
                     }),
                 }
@@ -273,6 +329,13 @@ impl Scan<'_> {
         }
 
         // The content.
+        let mut h = Hashes {
+            m,
+            meter: &mut *self.meter,
+            thorough: self.thorough,
+            entries: HashMap::new(),
+            container: None,
+        };
         let start = self.found.len();
         for km in &self.manifest.media {
             if km.files.is_empty() && km.holds.is_empty() {
@@ -306,6 +369,9 @@ impl Scan<'_> {
             }
         }
 
+        if self.meter.cancelled() {
+            return Err(Error::Cancelled);
+        }
         let here: Vec<String> = self.found[start..]
             .iter()
             .filter(|f| f.by != MatchedBy::Resembles)
@@ -317,7 +383,7 @@ impl Scan<'_> {
         if nothing && (m.kind() != Kind::Folder || (depth == 0 && inside.is_empty())) {
             self.unrecognised.push(Unrecognised {
                 at: at.clone(),
-                kind: m.kind(),
+                kind: Some(m.kind()),
                 problems: Vec::new(),
             });
         }
