@@ -74,6 +74,7 @@ fn damage_and_missing_parts() {
     std::fs::write(&bin, &bytes).unwrap();
     let m = Medium::open(&bin).unwrap();
     assert!(matches!(m.read("HELLO.TXT"), Err(Error::Damaged(_))));
+    drop(m); // a disc keeps its image files open; Windows will not delete an open file
 
     let iso = dir.join("cooked.iso");
     std::fs::write(&iso, cooked_iso()).unwrap();
