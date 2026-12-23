@@ -2,12 +2,13 @@
 //!
 //! A medium is opened by its content, not its name: [`Medium::open`] takes a file or a folder
 //! and works out what it is. Entries are listed and read the same way whatever holds them,
-//! and an entry that is itself a medium (an installer in a folder, later a disc image in an
+//! and an entry that is itself a medium (an installer in a folder, a disc image in an
 //! installer) opens as one with [`Medium::open_nested`].
 //!
 //! Which reader sits behind a kind (a third-party crate, a workaround, our own code) is not
 //! part of the interface (docs/design.md).
 
+use crate::disc::{Disc, Place, SHEET_MAX, SYNC, Track, looks_like_sheet};
 use crate::hash::{Digests, Hasher};
 use crate::{Entry, Error, Progress, Quiet, Result, folder::Folder, gog::Installer};
 use std::io::Write;
@@ -24,6 +25,9 @@ pub enum Kind {
     InnoInstaller,
     /// A folder on disk: an installed game, a retail disc's files copied off.
     Folder,
+    /// An optical disc image (cue/bin, CloneCD, ISO; raw or cooked sectors): the ISO 9660
+    /// files of its data track, and its tracks.
+    DiscImage,
 }
 
 impl Kind {
@@ -33,6 +37,7 @@ impl Kind {
             Kind::GogInstaller => "GOG installer",
             Kind::InnoInstaller => "Inno Setup installer",
             Kind::Folder => "folder",
+            Kind::DiscImage => "disc image",
         }
     }
 }
@@ -41,6 +46,12 @@ impl Kind {
 /// (One place to change when large media are mapped instead of read.)
 #[derive(Clone)]
 pub(crate) struct Blob(Arc<Vec<u8>>);
+
+impl Blob {
+    pub fn new(data: Vec<u8>) -> Blob {
+        Blob(Arc::new(data))
+    }
+}
 
 impl std::ops::Deref for Blob {
     type Target = [u8];
@@ -52,6 +63,7 @@ impl std::ops::Deref for Blob {
 enum Reader {
     Installer(Installer),
     Folder(Folder),
+    Disc(Disc),
 }
 
 /// One opened medium: its kind, its entries, and the means to read them.
@@ -61,10 +73,35 @@ pub struct Medium {
     reader: Reader,
 }
 
-/// The first bytes of a file are enough to rule it out as a medium (so a folder walk does
-/// not read every large data file whole). True means "worth opening", not "is one".
-pub(crate) fn may_be_medium(head: &[u8]) -> bool {
-    head.starts_with(b"MZ")
+/// How much of a file [`sniff`] needs: a cooked disc image is told by sector 16.
+pub(crate) const HEAD: usize = 16 * 2048 + 2048;
+
+/// What a file may be, from its first [`HEAD`] bytes and its size (so a folder walk does not
+/// read every large data file whole). A guess worth opening, not a verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sniff {
+    /// A Windows executable: maybe an installer.
+    Exe,
+    /// A cue sheet or CloneCD control file.
+    Sheet,
+    /// A disc image, raw (sync pattern) or cooked (ISO 9660 at sector 16).
+    Image,
+}
+
+pub(crate) fn sniff(head: &[u8], size: u64) -> Option<Sniff> {
+    if head.starts_with(b"MZ") {
+        return Some(Sniff::Exe);
+    }
+    if head.starts_with(&SYNC) && size.is_multiple_of(2352) {
+        return Some(Sniff::Image);
+    }
+    if size.is_multiple_of(2048) && head.get(32768..32774) == Some(b"\x01CD001") {
+        return Some(Sniff::Image);
+    }
+    if size <= SHEET_MAX && looks_like_sheet(head) {
+        return Some(Sniff::Sheet);
+    }
+    None
 }
 
 impl Medium {
@@ -79,26 +116,53 @@ impl Medium {
                 reader: Reader::Folder(Folder::open(path)?),
             });
         }
-        let mut head = [0u8; 64];
+        let mut head = vec![0u8; HEAD];
         let n = read_head(path, &mut head)?;
-        if !may_be_medium(&head[..n]) {
-            return Err(not_a_medium());
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let file = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let disc = |d: Disc| Medium {
+            name: name.clone(),
+            files: d.on_disk().to_vec(),
+            reader: Reader::Disc(d),
+        };
+        match sniff(&head[..n], meta.len()) {
+            Some(Sniff::Exe) => {
+                let mut medium = Medium::from_bytes(&name, std::fs::read(path)?)?;
+                medium.files = vec![path.to_path_buf()];
+                Ok(medium)
+            }
+            Some(Sniff::Image) => Ok(disc(Disc::open_image(&Place::Dir(dir), &file)?)),
+            Some(Sniff::Sheet) => Ok(disc(Disc::open_sheet(&Place::Dir(dir), &file)?)),
+            None => Err(not_a_medium()),
         }
-        let mut medium = Medium::from_bytes(&name, std::fs::read(path)?)?;
-        medium.files = vec![path.to_path_buf()];
-        Ok(medium)
     }
 
-    /// Open a medium held in memory (`name` is for messages).
+    /// Open a medium held in memory (`name` is for messages). A disc image opened so has no
+    /// cue sheet: its data track only.
     pub fn from_bytes(name: &str, data: Vec<u8>) -> Result<Medium> {
-        if !may_be_medium(&data) {
-            return Err(not_a_medium());
-        }
-        let inst = Installer::parse(Blob(Arc::new(data)))?;
+        let reader = match sniff(&data[..data.len().min(HEAD)], data.len() as u64) {
+            Some(Sniff::Exe) => Reader::Installer(Installer::parse(Blob::new(data))?),
+            Some(Sniff::Image) => Reader::Disc(Disc::open_image(
+                &Place::Alone(name, Blob::new(data)),
+                name,
+            )?),
+            Some(Sniff::Sheet) => {
+                return Err(Error::Incomplete(format!(
+                    "{name} is a cue sheet; the disc image it describes is needed too"
+                )));
+            }
+            None => return Err(not_a_medium()),
+        };
         Ok(Medium {
             name: name.to_owned(),
             files: Vec::new(),
-            reader: Reader::Installer(inst),
+            reader,
         })
     }
 
@@ -107,6 +171,7 @@ impl Medium {
             Reader::Installer(i) if i.is_gog() => Kind::GogInstaller,
             Reader::Installer(_) => Kind::InnoInstaller,
             Reader::Folder(_) => Kind::Folder,
+            Reader::Disc(_) => Kind::DiscImage,
         }
     }
 
@@ -115,8 +180,8 @@ impl Medium {
         &self.name
     }
 
-    /// The files on disk it is made of (the EXE; later its slices, a cue sheet and its
-    /// image), what an import copies as they are. Empty for a medium opened from memory or
+    /// The files on disk it is made of (the EXE; a disc image with its cue sheets and
+    /// sub-channel file), what an import copies as they are. Empty for a medium opened from memory or
     /// nested inside another.
     pub fn files(&self) -> &[PathBuf] {
         &self.files
@@ -127,6 +192,36 @@ impl Medium {
         match &self.reader {
             Reader::Installer(i) => i.entries(),
             Reader::Folder(f) => f.entries(),
+            Reader::Disc(d) => d.entries(),
+        }
+    }
+
+    /// A disc image's tracks, in order (none for other media).
+    pub fn tracks(&self) -> &[Track] {
+        match &self.reader {
+            Reader::Disc(d) => d.tracks(),
+            _ => &[],
+        }
+    }
+
+    /// One track's sectors, whole, into memory: for an audio track, 16-bit little-endian
+    /// stereo PCM at 44,100 Hz.
+    pub fn read_track(&self, number: u32) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        self.extract_track(number, &mut out, &mut Quiet)?;
+        Ok(out)
+    }
+
+    /// One track's sectors streamed into `w`, with byte progress. Returns the size.
+    pub fn extract_track(
+        &self,
+        number: u32,
+        w: &mut dyn Write,
+        progress: &mut dyn Progress,
+    ) -> Result<u64> {
+        match &self.reader {
+            Reader::Disc(d) => d.extract_track(number, w, progress),
+            _ => Err(Error::NotFound(format!("track {number}"))),
         }
     }
 
@@ -204,12 +299,22 @@ impl Medium {
             .index(path)
             .ok_or_else(|| Error::NotFound(path.to_owned()))?;
         let rel = &self.entries()[i].path;
-        match &self.reader {
-            Reader::Folder(f) => Medium::open(&f.path_of(rel)),
-            Reader::Installer(_) => {
-                let data = self.read(rel)?;
-                Medium::from_bytes(&format!("{} → {rel}", self.name), data)
-            }
+        if let Reader::Folder(f) = &self.reader {
+            return Medium::open(&f.path_of(rel));
+        }
+        let name = format!("{} → {rel}", self.name);
+        let (dir, file) = rel.rsplit_once('/').unwrap_or(("", rel));
+        let place = Place::Within(self, dir.to_owned());
+        let disc = |d: Disc| Medium {
+            name: name.clone(),
+            files: Vec::new(),
+            reader: Reader::Disc(d),
+        };
+        match sniff(&self.head(i, HEAD)?, self.entries()[i].size) {
+            Some(Sniff::Exe) => Medium::from_bytes(&name, self.read(rel)?),
+            Some(Sniff::Image) => Ok(disc(Disc::open_image(&place, file)?)),
+            Some(Sniff::Sheet) => Ok(disc(Disc::open_sheet(&place, file)?)),
+            None => Err(not_a_medium()),
         }
     }
 
@@ -218,6 +323,18 @@ impl Medium {
     pub(crate) fn container(&self) -> Vec<(String, u64, Piece<'_>)> {
         match &self.reader {
             Reader::Folder(_) => Vec::new(),
+            Reader::Disc(d) => d
+                .pieces()
+                .iter()
+                .map(|(name, src)| {
+                    let piece = src.piece();
+                    let size = match &piece {
+                        Piece::File(p) => std::fs::metadata(p).map_or(0, |m| m.len()),
+                        Piece::Bytes(b) => b.len() as u64,
+                    };
+                    (name.clone(), size, piece)
+                })
+                .collect(),
             Reader::Installer(i) if self.files.is_empty() => {
                 vec![(
                     self.name.clone(),
@@ -287,6 +404,7 @@ impl Medium {
         match &self.reader {
             Reader::Installer(r) => r.unpack(i, w, progress, done, total),
             Reader::Folder(r) => r.unpack(i, w, progress, done, total),
+            Reader::Disc(r) => r.unpack(i, w, progress, done, total),
         }
     }
 }

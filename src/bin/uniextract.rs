@@ -3,12 +3,15 @@
 //! usage: uniextract list <MEDIUM> [--in <ENTRY>]...
 //!        uniextract extract <MEDIUM> [--in <ENTRY>]... <DIR>
 //!        uniextract describe <MEDIUM> [--in <ENTRY>]... <ID>
+//!        uniextract track <MEDIUM> [--in <ENTRY>]... <N>
 //!        uniextract scan <MANIFEST.toml> <PATH>
 //!        uniextract status|verify <MANIFEST.toml> <STORE>
 //!        uniextract import <MANIFEST.toml> <STORE> <PATH> [--replace]
 //!        uniextract view <MANIFEST.toml> <PATH> <SET> [<FILE>]
 //!
-//! MEDIUM: a GOG offline installer (`setup_*.exe`), another Inno installer, or a folder.
+//! MEDIUM: a GOG offline installer (`setup_*.exe`), another Inno installer, a disc image (any
+//! of its parts: the image, a `.cue`, `.ins` or `.ccd`), or a folder. `track` writes a disc's
+//! track N to standard output (raw sectors: for audio, 16-bit stereo PCM at 44,100 Hz).
 //! `--in ENTRY` opens an entry of it as a medium in turn (an installer in a folder), and can
 //! repeat. `describe` prints the medium as a manifest entry (TOML) under the id given, for a
 //! game's maintainer to trim; `scan` reports what PATH holds against a manifest
@@ -26,6 +29,7 @@ use uni_assets_extractor::{Manifest, MatchedBy, Medium, Progress, Report, Store,
 const USAGE: &str = "usage: uniextract list <MEDIUM> [--in <ENTRY>]...
        uniextract extract <MEDIUM> [--in <ENTRY>]... <DIR>
        uniextract describe <MEDIUM> [--in <ENTRY>]... <ID>
+       uniextract track <MEDIUM> [--in <ENTRY>]... <N>
        uniextract scan <MANIFEST.toml> <PATH>
        uniextract status|verify <MANIFEST.toml> <STORE>
        uniextract import <MANIFEST.toml> <STORE> <PATH> [--replace]
@@ -217,6 +221,10 @@ fn run(args: &[String]) -> Result<(), String> {
             if let Some(id) = m.gog_product_id() {
                 println!("# GOG product {id}");
             }
+            for t in m.tracks() {
+                let kind = if t.audio { "audio" } else { "data" };
+                println!("# track {} {kind}, {} sectors", t.number, t.sectors);
+            }
             for e in m.entries() {
                 println!("{:>12}  {}", e.size, e.path);
             }
@@ -228,6 +236,15 @@ fn run(args: &[String]) -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
             eprintln!();
             println!("{} files into {dir}", written.len());
+            Ok(())
+        }
+        ("track", [n]) => {
+            use std::io::Write;
+            let n: u32 = n.parse().map_err(|_| USAGE.to_owned())?;
+            let mut out = std::io::stdout().lock();
+            m.extract_track(n, &mut out, &mut uni_assets_extractor::Quiet)
+                .map_err(|e| e.to_string())?;
+            out.flush().map_err(|e| e.to_string())?;
             Ok(())
         }
         ("describe", [id]) => {
@@ -244,6 +261,14 @@ fn run(args: &[String]) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    // Output piped into `head` and the like: stop quietly when the reader goes away.
+    std::panic::set_hook(Box::new(|info| {
+        let msg = info.to_string();
+        if msg.contains("Broken pipe") {
+            std::process::exit(0);
+        }
+        eprintln!("{msg}");
+    }));
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,

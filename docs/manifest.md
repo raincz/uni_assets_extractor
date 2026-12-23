@@ -194,5 +194,6 @@ the game asks for another; combining pieces from several copies stays the game's
 2. Manifest types, `scan` and the report. Done 2026-12-23.
 3. `Store`: index, status, verify, import. Done 2026-12-23.
 4. `View`: mounts, shadowing, aliases, case-insensitive lookup. Done 2026-12-23.
-5. Disc images (roadmap M3) as further medium kinds; one port can adopt the whole API then,
-   as both its games run from CD images. ADF and Atari ST (M5) for the other port.
+5. Disc images (roadmap M3) as further medium kinds. Done 2026-12-23: one port can adopt the
+   whole API now, as both its games run from CD images. ADF and Atari ST (M5) for the other
+   port.

@@ -7,8 +7,9 @@ it what the player owns and gets back the files by name:
 
 - **GOG offline installers** read straight from the `setup_*.exe`. The player never runs the
   installer: no Windows, no Wine, no `innoextract`.
-- **Disc images** (planned): CloneCD (`.ccd/.img/.sub`), CUE/BIN, ISO 9660, Red Book audio
-  tracks. GOG itself ships some games as a disc image inside the installer.
+- **Disc images**: CloneCD (`.ccd/.img/.sub`), CUE/BIN (one file or one per track), plain
+  ISOs, raw or cooked sectors; the ISO 9660 files of the data track, and the audio tracks as
+  PCM. GOG itself ships some games as a disc image inside the installer: it opens in place.
 - **Amiga and Atari ST disks** (planned): ADF and `.st` images, the common packers.
 
 What the files mean is the game's business. Telling which game or release a medium is
@@ -22,7 +23,8 @@ belongs to the game too, through hashes it supplies (planned).
 | GOG installer + `setup-N.bin` | not yet (milestone M2) |
 | Plain Inno installer (no GOG hooks) | listed and extracted through `innospect`, untested |
 | Folder (installed game, copied disc) | works |
-| Disc images, Amiga, Atari ST | planned |
+| Disc images (cue/bin, CloneCD, ISO, GOG's `.gog` + `.ins`) | works: ISO 9660 files, tracks as PCM, every raw sector's EDC checked |
+| Amiga, Atari ST | planned |
 
 ## Use
 
@@ -60,6 +62,7 @@ Command line:
 - `uniextract list <MEDIUM> [--in <ENTRY>]...`
 - `uniextract extract <MEDIUM> [--in <ENTRY>]... <DIR>`
 - `uniextract describe <MEDIUM> [--in <ENTRY>]... <ID>`: the medium as a manifest entry
+- `uniextract track <MEDIUM> [--in <ENTRY>]... <N>`: a disc's track to standard output
 - `uniextract scan <MANIFEST.toml> <PATH>`: what PATH holds, against the manifest
 - `uniextract status|verify <MANIFEST.toml> <STORE>`: what a game's data folder holds
 - `uniextract import <MANIFEST.toml> <STORE> <PATH> [--replace]`: copy PATH's usable media in

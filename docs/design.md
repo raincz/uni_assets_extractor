@@ -73,18 +73,20 @@ it for everything, not before.
 ## The shape of the API
 
 Today: `Medium::open(path)` takes a file or a folder and tells by content what it is (a GOG
-installer, another Inno installer, a folder). Every medium answers the same calls: `kind()`,
+installer, another Inno installer, a disc image by any of its parts, a folder). Every medium
+answers the same calls: `kind()`,
 `entries()` (path, size, the MD5 the medium records if any), `entry(path)`, `read(path)`,
 `extract(path, writer, progress)`, `extract_all(dir, keep, progress)`, `files()` (the files on
 disk it is made of, what an import copies), and `open_nested(path)` for an entry that is a
-medium in turn. Lookups ignore case and slash style. The readers behind the kinds are
+medium in turn; a disc image adds `tracks()` and `read_track`/`extract_track`. Lookups
+ignore case and slash style. The readers behind the kinds are
 private modules.
 
 Over the media: the game's `Manifest` (known media, sets), `scan(path, &manifest) ->
 Report`, and the `Store` (the game's data folder: quick `status()` from its index, full
 `verify()`, `import()` of media as they are) and the `View` (a satisfied set's media as one
-tree: mounts, shadowing, folder aliases) are built (docs/manifest.md). Next: disc images,
-so a port can adopt the whole of it.
+tree: mounts, shadowing, folder aliases; `View::medium(id)` for a mounted disc's tracks)
+are built (docs/manifest.md).
 
 ## Where it comes from
 

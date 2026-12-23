@@ -22,20 +22,37 @@
   stored chunks), offer fixes upstream, and replace pieces with our own reader when that is
   better. Games never see which.
 
-## M3: disc images
-- CUE/BIN and CloneCD `.ccd/.img/.sub`; cooked and raw Mode 1 sectors; Mode 2 when a sample
-  needs it.
-- ISO 9660 file access (level 1 first; Joliet and Rock Ridge only if a game needs them).
-- Red Book audio tracks out as PCM, so a port can render them to its own format.
-- Nested media: a disc image inside an installer opens as a medium of its own.
+## M3: disc images (done 2026-12-23)
+- A disc is its image file(s), the cue sheets beside it that name it and a CloneCD `.sub`;
+  opened by any of them. Cue sheets (single or multi-`FILE`), GOG's `.ins`, CloneCD `.ccd`;
+  raw Mode 1, raw Mode 2, 2,336-byte Mode 2 and cooked sectors; no sheet: one data track.
+- ISO 9660 level 1 file access on the first data track, every raw Mode 1 sector's EDC
+  checked.
+- Tracks listed; any track out as its raw sectors (audio: PCM) to a writer.
+- A disc inside an installer opens as a medium of its own, finding its cue sheet inside the
+  installer too.
+- Tested on three dumps of one disc (CloneCD, cooked ISO, GOG's raw image with `.ins`), the
+  GOG installer holding the raw image, and a disc made in the test (multi-`FILE` sheet,
+  stored pregap, damaged sector, missing image).
+- Not yet, until a game needs it: Joliet and Rock Ridge names, multi-session discs, Mode 2
+  Form 2 files, `WAVE`/`MOTOROLA` files in cue sheets, the manifest hashing a track (or a
+  range of one: one port recognises a damaged rip by the head of an audio track; a
+  container variant covers the known rips meanwhile).
 
-## M4: one entry point
-- `open(path)` → a `Medium`: kind, file tree, nested media, hashes. Accepts the EXE (finding
-  its `.bin` files), a `.cue`/`.ccd`/`.iso`, an installed folder.
-- The game's manifest of known media (pieces by content hash → game, platform, release,
-  disk role, verdict); from it: validate a candidate, check presence and integrity of the
-  stored set, read files by name across media. See design.md, "Games declare what they
-  need". Built alongside the two ports adopting it.
+## Open problems
+- **Nested media are held in memory.** A medium inside another (a disc image in an
+  installer) is read whole into memory when opened, and stays there while it is open: 400
+  MB for one port's disc. Both ports read their media only while baking their own assets,
+  never while playing, so this costs memory once per bake, which is acceptable today. If a
+  game ever plays straight from the media, revisit: random access into the installer's
+  parts, or a temporary file.
+
+## M4: one entry point (done 2026-12-23)
+- `Medium::open(path)` over every kind, nested media, and over them the game's manifest,
+  `scan`, the `Store` (status from an index, verify, import) and the `View`: the four-step
+  build order in docs/manifest.md. What is left of it rides with other milestones: the EXE
+  finding its `.bin` slices (M2), ADF and Atari ST kinds (M5), and whatever the two ports
+  ask for as they adopt it.
 
 ## M5: Amiga and Atari ST
 - ADF (OFS and FFS, standard sectors), Atari ST `.st` (FAT12).

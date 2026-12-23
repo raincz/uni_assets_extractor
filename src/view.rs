@@ -127,6 +127,12 @@ impl View {
         Ok(View { mounts: opened })
     }
 
+    /// The mounted medium of known medium `id` (the first, if mounted twice): for what a
+    /// path cannot name, such as a disc's audio tracks ([`Medium::read_track`]).
+    pub fn medium(&self, id: &str) -> Option<&Medium> {
+        self.mounts.iter().find(|m| m.id == id).map(|m| &m.medium)
+    }
+
     /// Where `path` is: the first mount that has it.
     pub fn locate(&self, path: &str) -> Option<Located> {
         self.find(path).map(|(m, i)| Located {

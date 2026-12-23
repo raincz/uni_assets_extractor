@@ -10,6 +10,7 @@
 //! (docs/roadmap.md): external `setup-N.bin` slices, disc images (CloneCD, CUE/BIN, ISO 9660,
 //! Red Book audio), Amiga ADF and Atari ST disks with their common packers.
 
+mod disc;
 mod folder;
 mod gog;
 mod hash;
@@ -19,6 +20,7 @@ mod scan;
 mod store;
 mod view;
 
+pub use disc::Track;
 pub use hash::Digests;
 pub use manifest::Manifest;
 pub use medium::{Kind, Medium};
@@ -40,6 +42,8 @@ pub enum Error {
     Damaged(String),
     /// No such file in the medium.
     NotFound(String),
+    /// A part of the medium is missing (a cue sheet without the image it names): what.
+    Incomplete(String),
     /// Already in the game's data (an import without `replace`): what it is.
     Exists(String),
     /// Stopped by the caller (`Progress::cancelled`).
@@ -53,7 +57,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Unsupported(s) | Error::Damaged(s) => f.write_str(s),
+            Error::Unsupported(s) | Error::Damaged(s) | Error::Incomplete(s) => f.write_str(s),
             Error::NotFound(p) => write!(f, "no {p} in it"),
             Error::Exists(what) => write!(f, "{what} is already in the game's data"),
             Error::Cancelled => f.write_str("cancelled"),
