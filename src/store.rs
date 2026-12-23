@@ -2,8 +2,10 @@
 //!
 //! Every top-level item in the folder (a file or a folder) is a candidate, recognised by
 //! content like anything the player points at, so media dropped in by hand count too.
-//! [`Store::import`] puts media under `<store>/<known medium id>/`, with their original
-//! names. Names and dot-files are the crate's: items starting with `.` are its own (the
+//! [`Store::import`] keeps a medium that is a single file (an installer without slices, a
+//! disk image, an ISO) as it is, directly in the store under its original name; a medium of
+//! several files, or a folder, goes under `<store>/<known medium id>/` with its original
+//! names. The manifest can name either (`store`). Names and dot-files are the crate's: items starting with `.` are its own (the
 //! index, an import in progress) and never candidates.
 //!
 //! **The index** (`.uniextract-index.toml`) keeps each candidate's scan result, keyed by its
@@ -210,30 +212,22 @@ impl Store {
                 .manifest
                 .medium(&f.id)
                 .ok_or_else(|| Error::Manifest(format!("no medium {:?}", f.id)))?;
-            let dest = self.dir.join(km.store_folder());
-            if dest.exists() && !replace {
-                return Err(Error::Exists(f.title.clone()));
-            }
             let mut copies = Vec::new();
             for p in &f.files {
                 collect(p, Path::new(""), &mut copies)?;
             }
+            let (dest, flat) = place(&self.dir, km, f)?;
             if let Some(name) = &km.store.file {
-                let single = f.files.len() == 1 && f.files[0].is_file();
-                if !single {
-                    return Err(Error::Manifest(format!(
-                        "medium {:?} is given the file name {name:?}, but {} is not a single file",
-                        f.id,
-                        f.location()
-                    )));
-                }
                 copies[0].1 = PathBuf::from(name);
             }
-            plans.push((f, dest, copies));
+            if dest.exists() && !replace {
+                return Err(Error::Exists(f.title.clone()));
+            }
+            plans.push((f, dest, copies, flat));
         }
         let total = plans
             .iter()
-            .flat_map(|(_, _, c)| c)
+            .flat_map(|(_, _, c, _)| c)
             .map(|(src, _)| std::fs::metadata(src).map_or(0, |m| m.len()))
             .sum();
         let mut meter = Meter {
@@ -241,19 +235,33 @@ impl Store {
             done: 0,
             total,
         };
-        for (f, dest, copies) in plans {
+        for (f, dest, copies, flat) in plans {
             let leaf = dest.file_name().unwrap_or_default().to_string_lossy();
             let staging = self.dir.join(format!(".import-{leaf}"));
             let _ = std::fs::remove_dir_all(&staging);
+            // What moves into place: the staging folder, or the one file staged in it.
+            let staged = if flat {
+                staging.join(&copies[0].1)
+            } else {
+                staging.clone()
+            };
             let result = stage(&staging, &copies, &mut meter)
-                .and_then(|()| self.reads_back(f, &staging))
-                .and_then(|()| swap_in(&staging, &dest));
-            if result.is_err() {
-                let _ = std::fs::remove_dir_all(&staging);
-            }
+                .and_then(|()| self.reads_back(f, &staged))
+                .and_then(|()| swap_in(&staged, &dest));
+            let _ = std::fs::remove_dir_all(&staging);
             result?;
         }
         self.status()
+    }
+
+    /// Where an import of `f` (found by a scan against `manifest`) puts it in the store at
+    /// `dir`: the file itself for a single-file medium, else its folder (see
+    /// [`crate::manifest::StoreAs`]).
+    pub fn destination(dir: &Path, manifest: &Manifest, f: &Found) -> Result<PathBuf> {
+        let km = manifest
+            .medium(&f.id)
+            .ok_or_else(|| Error::Manifest(format!("no medium {:?}", f.id)))?;
+        place(dir, km, f).map(|(dest, _)| dest)
     }
 
     /// The files of set `set` as one tree, from what the store holds now (see
@@ -375,7 +383,7 @@ fn disk_full(e: std::io::Error, dest: &Path) -> Error {
 fn swap_in(staging: &Path, dest: &Path) -> Result<()> {
     let name = dest.file_name().unwrap_or_default().to_string_lossy();
     let old = dest.with_file_name(format!(".replaced-{name}"));
-    let _ = std::fs::remove_dir_all(&old);
+    remove(&old);
     let had = dest.exists();
     if had {
         std::fs::rename(dest, &old)?;
@@ -387,9 +395,47 @@ fn swap_in(staging: &Path, dest: &Path) -> Result<()> {
         return Err(e.into());
     }
     if had {
-        let _ = std::fs::remove_dir_all(&old);
+        remove(&old);
     }
     Ok(())
+}
+
+/// Where `f`, known as `km`, goes in the store at `dir`, and whether it goes there as a single
+/// file. A single file is stored as it is, directly in the store under its own name (or the
+/// manifest's), unless the manifest names a folder for it; a medium of several files, or a
+/// folder, goes in its folder.
+fn place(dir: &Path, km: &crate::manifest::KnownMedium, f: &Found) -> Result<(PathBuf, bool)> {
+    let single = f.files.len() == 1 && f.files[0].is_file();
+    if let Some(name) = &km.store.file
+        && !single
+    {
+        return Err(Error::Manifest(format!(
+            "medium {:?} is given the file name {name:?}, but {} is not a single file",
+            f.id,
+            f.location()
+        )));
+    }
+    let name = match &km.store.file {
+        Some(name) => Some(name.clone()),
+        None => f.files[0]
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned()),
+    };
+    match name {
+        Some(name) if single && km.store.folder.is_none() && !name.starts_with('.') => {
+            Ok((dir.join(name), true))
+        }
+        _ => Ok((dir.join(km.store_folder()), false)),
+    }
+}
+
+/// Remove a file or a folder, if it is there.
+fn remove(path: &Path) {
+    if path.is_dir() {
+        let _ = std::fs::remove_dir_all(path);
+    } else {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// What a candidate is made of: every file under it, with size and modification time.

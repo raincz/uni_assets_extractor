@@ -90,7 +90,7 @@ id = "installer-gog"
 title = "GOG offline installer"
 kind = "gog-installer"             # only a medium of this kind is matched against it
 holds = ["cd-gog"]                 # must be nested inside, checked by content
-store = { folder = "Game", file = "GOG-Game.exe" }   # where an import puts it
+store = { file = "GOG-Game.exe" }   # how an import names it (default: as found)
 
 [[medium.variant]]                 # one container that is this medium
 files = [{ path = "setup_game_1.0_(28044).exe", size = 300567928, sha256 = "…" }]
@@ -145,10 +145,12 @@ Kinds: `gog-installer`, `inno-installer`, `folder`, `disc-image`, `amiga-disk`,
 anything else is looked at: an installer and the folder it installed hold the same files,
 and only the kind tells them apart. Leave it out only for a medium that may come as any kind.
 
-Stored names: `store.folder` names the medium's store folder (default: its id; two media
-cannot share one); `store.file` names its file, only for a medium that is a single file (an
-installer without slices, a disk image, an ISO without a cue sheet): a medium of several
-files keeps their names, as they name each other.
+Stored names: a medium that is a single file (an installer without slices, a disk image,
+an ISO without a cue sheet) is stored as it is, directly in the store under its original
+name; `store.file` gives it another name. A medium of several files, or a folder, goes in
+its store folder, `store.folder` (default: its id; two media cannot share one), keeping
+their names, as they name each other. Naming a `store.folder` puts a single-file medium in
+that folder too.
 
 Partial content: a check covers one thing, and optionally only some bytes of it. The thing
 is an entry by `path`, any entry of a `size` (no path), a disc's `track` (its raw sectors:
@@ -225,10 +227,12 @@ that returns a verdict or nothing. Not built until a game needs it.
   fills no role) and stays in the index until the files change.
 - `store.import(&report, &chosen, replace, progress) -> Report` (built): copy the chosen
   found media in as they are (`Found::files`: the EXE, a folder's tree; later an EXE and its
-  slices, a cue sheet and its image) to `<store>/<medium id>/` (or the folder the manifest
-  names), original names kept unless the manifest names a single-file medium's file. Each is
-  staged in `.import-<id>/`, must scan back as the same medium recognised the same way, and
-  only then replaces what was under that id (`Error::Exists` unless `replace`). Byte
+  slices, a cue sheet and its image): a single file directly into the store under its own
+  name, anything else to `<store>/<medium id>/` (or the folder the manifest names),
+  original names kept unless the manifest names a single-file medium's file. Each is
+  staged in a `.import-…/` folder, must scan back as the same medium recognised the same
+  way, and only then replaces what was there under that name (`Error::Exists` unless
+  `replace`). Byte
   progress, cancellation, a player-worded message when the disk is full. Returns the new
   status. A medium found nested inside another is stored as its outermost files under its
   own id; a game should import the outer medium when the manifest knows it. The store folder

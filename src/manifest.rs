@@ -46,8 +46,8 @@ pub struct KnownMedium {
     /// Paths only this product has: enough to say it resembles this medium.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<String>,
-    /// How an import names it in the store (default: the folder `<id>`, original file
-    /// names).
+    /// How an import names it in the store (default: a single file directly in the store
+    /// under its original name; several files, or a folder, in the folder `<id>`).
     #[serde(default, skip_serializing_if = "StoreAs::is_default")]
     pub store: StoreAs,
 }
@@ -56,7 +56,8 @@ pub struct KnownMedium {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoreAs {
-    /// The store folder it goes in (default: its id).
+    /// The store folder it goes in (default: its id). Named, it holds a single-file medium
+    /// too, which is otherwise stored directly in the store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
     /// Its file name, for a medium that is a single file (an installer without slices, a disk
@@ -73,7 +74,7 @@ impl StoreAs {
 }
 
 impl KnownMedium {
-    /// The store folder an import puts it in.
+    /// The store folder an import puts it in, when it goes in one (see [`StoreAs`]).
     pub fn store_folder(&self) -> &str {
         self.store.folder.as_deref().unwrap_or(&self.id)
     }
@@ -641,6 +642,20 @@ impl Manifest {
                     m.id,
                     m.store_folder()
                 ));
+            }
+        }
+        // A file name given without a folder is stored directly in the store: it must not
+        // meet another such name, nor a folder.
+        let mut files = HashSet::new();
+        for m in &self.media {
+            if let (None, Some(file)) = (&m.store.folder, &m.store.file) {
+                let key = file.to_ascii_lowercase();
+                if folders.contains(&key) || !files.insert(key) {
+                    return bad(format!(
+                        "medium {:?}: the file name {file:?} is another medium's store name too",
+                        m.id
+                    ));
+                }
             }
         }
         let mut sets = HashSet::new();

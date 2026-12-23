@@ -183,7 +183,10 @@ fn real_installer_import_and_verify() {
         .import(&scan(&path, &manifest).unwrap(), &[0], false, &mut Quiet)
         .unwrap();
     assert_eq!(status.found[0].by, MatchedBy::Container { variant: 0 });
-    assert!(dir.join("sw-gog").join(SW).is_file());
+    assert!(
+        dir.join(SW).is_file(),
+        "a single file, directly in the store"
+    );
 
     let mut content_only = manifest.clone();
     content_only.media[0].variants.clear();
