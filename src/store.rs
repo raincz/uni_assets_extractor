@@ -160,7 +160,7 @@ impl Store {
         self.index.candidates = cached;
         // The index is a cache: a store that cannot be written to still answers.
         if let Ok(text) = toml::to_string(&self.index) {
-            let _ = std::fs::write(self.dir.join(INDEX), text);
+            write_atomically(&self.dir.join(INDEX), text.as_bytes());
         }
         let found = self
             .index
@@ -292,6 +292,19 @@ impl Store {
 
 /// Every file under `path` (or `path` itself), with the relative path it gets in the store:
 /// a file keeps its name, a folder's contents keep their paths inside it.
+/// Write `path` whole or not at all: to a temporary file beside it (named for this process
+/// and call, so stores refreshed in parallel do not share one), then renamed over it.
+fn write_atomically(path: &Path, bytes: &[u8]) {
+    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.{n}.tmp", std::process::id()));
+    let tmp = path.with_file_name(name);
+    if std::fs::write(&tmp, bytes).is_err() || std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
 fn collect(path: &Path, rel: &Path, out: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
     let meta = std::fs::metadata(path)?;
     if meta.is_dir() {

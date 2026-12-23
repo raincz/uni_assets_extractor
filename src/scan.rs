@@ -335,18 +335,18 @@ impl Scan<'_, '_, '_> {
         if self.meter.cancelled() {
             return Err(Error::Cancelled);
         }
-        if let Some((km, v)) = matched {
-            {
-                let notes = km.variants[v].note.iter().cloned().collect();
-                self.found.push(found(
-                    km,
-                    MatchedBy::Container { variant: v },
-                    notes,
-                    Vec::new(),
-                ));
-                return Ok(vec![km.id.clone()]);
-            }
-        }
+        // A container match settles this medium, but what is nested in it is still looked
+        // for: a view can mount a medium nested in it (docs/manifest.md).
+        let by_container = matched.map(|(km, v)| {
+            let notes = km.variants[v].note.iter().cloned().collect();
+            self.found.push(found(
+                km,
+                MatchedBy::Container { variant: v },
+                notes,
+                Vec::new(),
+            ));
+            km.id.clone()
+        });
 
         // What is nested inside, first: `holds` needs it.
         let mut inside = Vec::new();
@@ -366,6 +366,11 @@ impl Scan<'_, '_, '_> {
                     }),
                 }
             }
+        }
+
+        if let Some(id) = by_container {
+            inside.push(id);
+            return Ok(inside);
         }
 
         // The content.

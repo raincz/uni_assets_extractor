@@ -64,7 +64,9 @@ A known medium is recognised two ways, and the manifest can give both:
   container unknown, so a game can accept it and its maintainers can add the variant.
 
 The container check is the fast, exact path; the content check is the fallback and the
-description of what the medium must hold.
+description of what the medium must hold. A container match is not the end of a scan: the
+media nested in it are still looked for and recognised in turn, so a view can mount the
+disc image inside an installer known by its hash.
 
 Recognition can also be partial: **markers** (paths that only this product has), or some
 but not all of the expected files, give "resembles this medium, not a known copy", with
@@ -188,7 +190,9 @@ Nobody writes hashes by hand. Against copies in hand, with no manifest yet:
    `?` within a folder, `**` across), `--container-only` none, `--markers` suggests up to
    three marker paths per medium (its largest entries no other drafted medium has).
 3. The draft reads at once (`uniextract view media.toml <PATH> game`): enough to explore a
-   copy's data from a local, uncommitted manifest.
+   copy's data from a local, uncommitted manifest. `uniextract view media.toml --store
+   <STORE> game` reads a store the way `Store` does (each of its entries a candidate), where
+   a plain PATH is scanned as one medium and media stored as folders in it are not found.
 4. For the game's real manifest: merge copies of one disc into one medium with several
    variants, trim the expected files to what the game reads (narrowing checks to the
    ranges it reads where good copies differ elsewhere), write verdicts and notes, name

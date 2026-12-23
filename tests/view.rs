@@ -1,6 +1,8 @@
 //! Views: a set's media as one tree. A layered copy made for the test (an installed folder
 //! over a disc's files, with renamed folders), and a file inside a real GOG installer.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use uni_assets_extractor::manifest::{Alias, Alternative, KnownMedium, Mount, Role, Set};
 use uni_assets_extractor::{Error, Manifest, Medium, Quiet, Store, View, scan};
@@ -216,4 +218,52 @@ fn real_installer_mounted_inside_a_folder() {
         installer.read(&img.path).unwrap()
     );
     assert!(view.list().iter().all(|(p, _)| p.starts_with("disc/")));
+}
+
+/// A medium matched by its container (an ADF, by the hash of the whole disk) still has what
+/// is nested in it found, so a view can mount that (here an ISO image on the disk).
+#[test]
+fn medium_nested_in_a_container_match() {
+    let dir = fresh("view-nested-in-container");
+    let adf = dir.join("disk.adf");
+    std::fs::write(
+        &adf,
+        common::adf(true, &[("GAME.ISO", &common::cooked_iso())]),
+    )
+    .unwrap();
+    let disk = KnownMedium::describe("disk", &Medium::open(&adf).unwrap()).unwrap();
+    let iso = dir.join("alone.iso");
+    std::fs::write(&iso, common::cooked_iso()).unwrap();
+    let files = KnownMedium::describe("iso", &Medium::open(&iso).unwrap())
+        .unwrap()
+        .files;
+    std::fs::remove_file(&iso).unwrap();
+    assert!(!disk.variants.is_empty());
+    let manifest = Manifest {
+        media: vec![
+            disk,
+            KnownMedium {
+                id: "iso".into(),
+                title: "the image on the disk".into(),
+                files,
+                ..Default::default()
+            },
+        ],
+        sets: vec![Set {
+            id: "game".into(),
+            title: String::new(),
+            alternatives: vec![Alternative {
+                roles: vec![role("disk", false)],
+            }],
+            mounts: vec![Mount {
+                medium: Some("iso".into()),
+                ..Default::default()
+            }],
+        }],
+    };
+    manifest.validate().unwrap();
+    let report = scan(&adf, &manifest).unwrap();
+    assert!(report.found.iter().any(|f| f.id == "iso"), "{report:?}");
+    let view = View::open(&manifest, &report, "game").unwrap();
+    assert_eq!(view.read("hello.txt").unwrap(), common::HELLO);
 }

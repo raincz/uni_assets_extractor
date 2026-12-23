@@ -23,8 +23,11 @@
 //!   uniextract scan <MANIFEST.toml> <PATH>
 //!   uniextract status|verify <MANIFEST.toml> <STORE>
 //!   uniextract import <MANIFEST.toml> <STORE> <PATH> [--replace]
-//!   uniextract view <MANIFEST.toml> <PATH> <SET> [<FILE>]
+//!   uniextract view <MANIFEST.toml> <PATH>|--store <STORE> <SET> [<FILE>]
 //! ```
+//!
+//! `view` scans PATH as one candidate, as `scan` does; `--store` reads STORE as `status` does
+//! (each entry of the folder a candidate), so media stored in its sub-folders are found.
 //!
 //! MEDIUM: a GOG or other Inno installer, a disc image (any of its parts: the image, a `.cue`,
 //! `.ins` or `.ccd`), an Amiga disk (ADF), a floppy disk (`.st`, `.msa`, PC `.img`), or a
@@ -47,7 +50,7 @@ const USAGE: &str = "usage: uniextract info|tree|list <MEDIUM>
        uniextract scan <MANIFEST.toml> <PATH>
        uniextract status|verify <MANIFEST.toml> <STORE>
        uniextract import <MANIFEST.toml> <STORE> <PATH> [--replace]
-       uniextract view <MANIFEST.toml> <PATH> <SET> [<FILE>]
+       uniextract view <MANIFEST.toml> <PATH>|--store <STORE> <SET> [<FILE>]
 MEDIUM: <PATH> [--in <ENTRY>]... [--as installer|disc|amiga|floppy|folder]";
 
 struct Dots {
@@ -320,11 +323,23 @@ fn run(args: &[String]) -> Result<(), String> {
             print_report(&status);
             return Ok(());
         }
-        ("view", [manifest, path, set, file @ ..]) => {
+        ("view", [manifest, rest @ ..]) => {
             let manifest = load(manifest)?;
-            let report = uni_assets_extractor::scan(Path::new(path), &manifest)
-                .map_err(|e| format!("{path}: {e}"))?;
-            let view = View::open(&manifest, &report, set).map_err(|e| format!("{path}: {e}"))?;
+            let (view, file) = match rest {
+                [flag, store, set, file @ ..] if flag == "--store" => {
+                    let mut s = Store::open(Path::new(store), &manifest)
+                        .map_err(|e| format!("{store}: {e}"))?;
+                    (s.view(set).map_err(|e| format!("{store}: {e}"))?, file)
+                }
+                [path, set, file @ ..] => {
+                    let report = uni_assets_extractor::scan(Path::new(path), &manifest)
+                        .map_err(|e| format!("{path}: {e}"))?;
+                    let view =
+                        View::open(&manifest, &report, set).map_err(|e| format!("{path}: {e}"))?;
+                    (view, file)
+                }
+                _ => return Err(USAGE.into()),
+            };
             match file {
                 [] => {
                     for (p, size) in view.list() {
