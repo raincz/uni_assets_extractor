@@ -78,7 +78,10 @@ answers the same calls: `kind()`,
 `entries()` (path, size, the MD5 the medium records if any), `entry(path)`, `read(path)`,
 `extract(path, writer, progress)`, `extract_all(dir, keep, progress)`, `files()` (the files on
 disk it is made of, what an import copies), and `open_nested(path)` for an entry that is a
-medium in turn; a disc image adds `tracks()` and `read_track`/`extract_track`. Lookups
+medium in turn; a disc image adds `tracks()` and `read_track`/`extract_track`. For
+exploring: `open_as(path, kind)` (detection skipped), `nested()` (the media inside, as a scan
+opens them), `details()` (layout, sector format, Inno version and the like) and
+`container_hashes()`. Lookups
 ignore case and slash style. The readers behind the kinds are
 private modules.
 

@@ -57,16 +57,17 @@ let view = store.view("game")?; // the set's media as one tree, as the manifest 
 let pal = view.read("DATA/PAL0-0.DAT")?;
 ```
 
-Command line:
+Command line (`uniextract`; MEDIUM is a path, then `--in <ENTRY>` to step into a nested
+medium, and `--as installer|disc|folder` to skip detection):
 
-- `uniextract list <MEDIUM> [--in <ENTRY>]...`
-- `uniextract extract <MEDIUM> [--in <ENTRY>]... <DIR>`
-- `uniextract describe <MEDIUM> [--in <ENTRY>]... <ID>`: the medium as a manifest entry
-- `uniextract track <MEDIUM> [--in <ENTRY>]... <N>`: a disc's track to standard output
-- `uniextract scan <MANIFEST.toml> <PATH>`: what PATH holds, against the manifest
-- `uniextract status|verify <MANIFEST.toml> <STORE>`: what a game's data folder holds
-- `uniextract import <MANIFEST.toml> <STORE> <PATH> [--replace]`: copy PATH's usable media in
-- `uniextract view <MANIFEST.toml> <PATH> <SET> [<FILE>]`: a set's tree, or one file of it
+- Exploring, no manifest needed: `info <MEDIUM>` (what it is: kind, layout, its files and
+  their hashes, tracks, nested media), `tree <MEDIUM>` (the nesting), `list`, `extract
+  <MEDIUM> <DIR>`, `track <MEDIUM> <N>` (a disc's track to standard output).
+- Writing a manifest: `describe <MEDIUM> <ID>` (one medium as a manifest entry), `draft
+  <PATH>...` (every path and what is nested in it, `holds` filled in, one set; it reads at
+  once). Both take `--files <GLOB>` and `--container-only`; `draft` also `--markers`.
+- With a manifest: `scan <MANIFEST> <PATH>`, `status|verify <MANIFEST> <STORE>`, `import
+  <MANIFEST> <STORE> <PATH> [--replace]`, `view <MANIFEST> <PATH> <SET> [<FILE>]`.
 
 ## Tests
 

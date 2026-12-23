@@ -170,12 +170,32 @@ pub struct Role {
     pub optional: bool,
 }
 
+/// What [`KnownMedium::describe_with`] puts in a description.
+#[derive(Debug, Clone, Default)]
+pub struct DescribeOptions {
+    /// Only entries matching one of these patterns become expected files (empty: all).
+    /// Patterns ignore case; `*` and `?` stay within a folder, `**` crosses folders.
+    pub files: Vec<String>,
+    /// The container only, no expected files (a folder, having no container, keeps its
+    /// files).
+    pub container_only: bool,
+}
+
 impl KnownMedium {
     /// Describe a medium the game's maintainer has in hand: one variant (its container's
     /// files, when it has a container) and every entry as an expected file. Entries are
     /// checked by the MD5 the medium records when it records one (no reading needed to
     /// check them later), else by SHA-256. Trim what the game doesn't need before use.
     pub fn describe(id: &str, m: &crate::Medium) -> Result<KnownMedium> {
+        KnownMedium::describe_with(id, m, &DescribeOptions::default())
+    }
+
+    /// [`KnownMedium::describe`], choosing what goes in.
+    pub fn describe_with(
+        id: &str,
+        m: &crate::Medium,
+        opts: &DescribeOptions,
+    ) -> Result<KnownMedium> {
         let mut meter = crate::medium::Meter {
             progress: &mut crate::Quiet,
             done: 0,
@@ -200,10 +220,15 @@ impl KnownMedium {
                 .collect::<Result<_>>()?;
             variants.push(Variant { files, note: None });
         }
+        let skip_files = opts.container_only && !variants.is_empty();
         let files = m
             .entries()
             .iter()
             .enumerate()
+            .filter(|(_, e)| {
+                !skip_files
+                    && (opts.files.is_empty() || opts.files.iter().any(|g| glob(g, &e.path)))
+            })
             .map(|(i, e)| {
                 let (md5, sha256) = match &e.md5 {
                     Some(md5) => (Some(md5.clone()), None),
@@ -219,18 +244,191 @@ impl KnownMedium {
             .collect::<Result<_>>()?;
         Ok(KnownMedium {
             id: id.to_owned(),
-            title: m
-                .name()
-                .rsplit(['/', '\\'])
-                .next()
-                .unwrap_or_default()
-                .to_owned(),
+            title: short_name(m.name()).to_owned(),
             verdict: Verdict::Good,
             variants,
             files,
             holds: Vec::new(),
             markers: Vec::new(),
         })
+    }
+}
+
+/// The last part of a medium's name: `game.gog` for `/x/setup.exe → game.gog`.
+fn short_name(name: &str) -> &str {
+    let last = name.rsplit(" → ").next().unwrap_or(name);
+    last.rsplit(['/', '\\']).next().unwrap_or(last)
+}
+
+/// Whether `path` matches the pattern (case ignored; `*` and `?` within a folder, `**`
+/// across folders).
+pub fn glob(pattern: &str, path: &str) -> bool {
+    fn m(p: &[u8], s: &[u8]) -> bool {
+        match p {
+            [] => s.is_empty(),
+            [b'*', b'*', rest @ ..] => {
+                let (rest, whole) = match rest {
+                    [b'/', r @ ..] => (r, true),
+                    r => (r, false),
+                };
+                (0..=s.len()).any(|i| (!whole || i == 0 || s[i - 1] == b'/') && m(rest, &s[i..]))
+            }
+            [b'*', rest @ ..] => (0..=s.len())
+                .take_while(|&i| i == 0 || s[i - 1] != b'/')
+                .any(|i| m(rest, &s[i..])),
+            [b'?', rest @ ..] => s.first().is_some_and(|&c| c != b'/') && m(rest, &s[1..]),
+            [c, rest @ ..] => {
+                s.first().is_some_and(|x| x.eq_ignore_ascii_case(c)) && m(rest, &s[1..])
+            }
+        }
+    }
+    m(pattern.replace('\\', "/").as_bytes(), path.as_bytes())
+}
+
+/// What [`draft`] does besides describing.
+#[derive(Debug, Clone, Default)]
+pub struct DraftOptions {
+    pub describe: DescribeOptions,
+    /// Up to this many marker paths per medium: its largest entries whose paths no other
+    /// drafted medium has.
+    pub markers: usize,
+}
+
+/// A draft manifest, and what could not be looked into while making it.
+#[derive(Debug, Clone)]
+pub struct Draft {
+    pub manifest: Manifest,
+    pub notes: Vec<String>,
+}
+
+/// A first manifest for copies in hand: every path given, and every medium nested in them,
+/// described ([`KnownMedium::describe_with`]), with `holds` from the nesting; one set,
+/// `game`, with one alternative per path given (each the role `copy`). Ids come from the
+/// file names. `files` patterns apply to every medium described, nested ones too. For exploring (a view reads from it at once) and for a maintainer to trim.
+pub fn draft(paths: &[&std::path::Path], opts: &DraftOptions) -> Result<Draft> {
+    let mut d = Drafting {
+        opts,
+        media: Vec::new(),
+        paths: Vec::new(),
+        notes: Vec::new(),
+    };
+    let mut alternatives = Vec::new();
+    for path in paths {
+        let m = crate::Medium::open(path).map_err(|e| match e {
+            Error::Io(io) => Error::Io(std::io::Error::new(
+                io.kind(),
+                format!("{}: {io}", path.display()),
+            )),
+            e => e,
+        })?;
+        let id = d.walk(&m, 0)?;
+        alternatives.push(Alternative {
+            roles: vec![Role {
+                role: "copy".into(),
+                media: vec![id],
+                optional: false,
+            }],
+        });
+    }
+    if opts.markers > 0 {
+        for (k, km) in d.media.iter_mut().enumerate() {
+            let mut own: Vec<&(String, u64)> = d.paths[k]
+                .iter()
+                .filter(|(p, _)| {
+                    d.paths.iter().enumerate().all(|(j, other)| {
+                        j == k || !other.iter().any(|(q, _)| q.eq_ignore_ascii_case(p))
+                    })
+                })
+                .collect();
+            own.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            km.markers = own
+                .iter()
+                .take(opts.markers)
+                .map(|(p, _)| p.clone())
+                .collect();
+        }
+    }
+    let manifest = Manifest {
+        media: d.media,
+        sets: vec![Set {
+            id: "game".into(),
+            title: "draft".into(),
+            alternatives,
+            mounts: Vec::new(),
+        }],
+    };
+    if let Err(e) = manifest.validate() {
+        d.notes
+            .push(format!("the draft does not validate yet: {e}"));
+    }
+    Ok(Draft {
+        manifest,
+        notes: d.notes,
+    })
+}
+
+struct Drafting<'o> {
+    opts: &'o DraftOptions,
+    media: Vec<KnownMedium>,
+    /// Every entry path (and size) of each drafted medium, for markers.
+    paths: Vec<Vec<(String, u64)>>,
+    notes: Vec<String>,
+}
+
+impl Drafting<'_> {
+    fn walk(&mut self, m: &crate::Medium, depth: usize) -> Result<String> {
+        let name = short_name(m.name());
+        let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
+        let id = self.unique_id(stem);
+        let km = KnownMedium::describe_with(&id, m, &self.opts.describe)?;
+        let k = self.media.len();
+        self.media.push(km);
+        self.paths.push(
+            m.entries()
+                .iter()
+                .map(|e| (e.path.clone(), e.size))
+                .collect(),
+        );
+        if depth < crate::scan::MAX_DEPTH {
+            for (path, child) in m.nested() {
+                match child {
+                    Ok(child) => {
+                        let cid = self.walk(&child, depth + 1)?;
+                        self.media[k].holds.push(cid);
+                    }
+                    Err(Error::Cancelled) => return Err(Error::Cancelled),
+                    Err(e) => self.notes.push(format!("{} → {path}: {e}", m.name())),
+                }
+            }
+        }
+        Ok(id)
+    }
+
+    /// An id from a file's stem: lowercase letters, digits and dashes, unique in the draft.
+    fn unique_id(&self, name: &str) -> String {
+        let mut base: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        while base.contains("--") {
+            base = base.replace("--", "-");
+        }
+        let base = base.trim_matches('-');
+        let base = if base.is_empty() { "medium" } else { base };
+        let taken = |id: &str| self.media.iter().any(|m| m.id == id);
+        if !taken(base) {
+            return base.to_owned();
+        }
+        (2..)
+            .map(|n| format!("{base}-{n}"))
+            .find(|id| !taken(id))
+            .unwrap()
     }
 }
 
@@ -340,4 +538,23 @@ fn check_file(id: &str, f: &FileCheck) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::glob;
+
+    #[test]
+    fn globs() {
+        assert!(glob("*.DAT", "levels.dat"));
+        assert!(!glob("*.DAT", "DATA/LEVELS.DAT"), "* stays within a folder");
+        assert!(glob("DATA/*", "data/levels.dat"));
+        assert!(glob("**/LEVELS.DAT", "LEVELS.DAT"));
+        assert!(glob("**/LEVELS.DAT", "A/B/LEVELS.DAT"));
+        assert!(!glob("**/X", "A/BX"), "**/ starts at a folder boundary");
+        assert!(glob("DATA/**", "DATA/A/B.DAT"));
+        assert!(glob("LEV?L.DAT", "LEVEL.DAT"));
+        assert!(!glob("?", "/"));
+        assert!(glob("DATA\\*.DAT", "DATA/A.DAT"));
+    }
 }

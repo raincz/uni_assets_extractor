@@ -30,6 +30,26 @@ pub enum Kind {
     DiscImage,
 }
 
+impl std::str::FromStr for Kind {
+    type Err = Error;
+
+    /// A kind by name, for forcing one ([`Medium::open_as`]): `installer` (or `inno`,
+    /// `gog`), `disc` (or `iso`, `cue`), `folder`, or the serialised names.
+    fn from_str(s: &str) -> Result<Kind> {
+        Ok(match s.to_ascii_lowercase().as_str() {
+            "gog-installer" | "gog" => Kind::GogInstaller,
+            "inno-installer" | "inno" | "installer" => Kind::InnoInstaller,
+            "disc-image" | "disc" | "iso" | "cue" | "image" => Kind::DiscImage,
+            "folder" | "dir" => Kind::Folder,
+            _ => {
+                return Err(Error::Unsupported(format!(
+                    "no kind of medium called {s:?} (installer, disc, folder)"
+                )));
+            }
+        })
+    }
+}
+
 impl Kind {
     /// A short player-facing name ("GOG installer").
     pub const fn label(self) -> &'static str {
@@ -88,6 +108,17 @@ pub(crate) enum Sniff {
     Image,
 }
 
+/// [`sniff`], or what a forced kind reads as.
+fn sniff_as(forced: Option<Kind>, head: &[u8], size: u64) -> Option<Sniff> {
+    match forced {
+        None => sniff(head, size),
+        Some(Kind::GogInstaller | Kind::InnoInstaller) => Some(Sniff::Exe),
+        Some(Kind::DiscImage) if looks_like_sheet(head) => Some(Sniff::Sheet),
+        Some(Kind::DiscImage) => Some(Sniff::Image),
+        Some(Kind::Folder) => None,
+    }
+}
+
 pub(crate) fn sniff(head: &[u8], size: u64) -> Option<Sniff> {
     if head.starts_with(b"MZ") {
         return Some(Sniff::Exe);
@@ -107,8 +138,26 @@ pub(crate) fn sniff(head: &[u8], size: u64) -> Option<Sniff> {
 impl Medium {
     /// Open a file or folder by its content.
     pub fn open(path: &Path) -> Result<Medium> {
+        Medium::open_with(path, None)
+    }
+
+    /// Open a file or folder as the kind given, skipping detection: for exploring what
+    /// detection refuses, and for its real reason (an installer or a disc says what is wrong
+    /// with it, where detection only says "not a medium"). Both installer kinds open an Inno
+    /// installer; which it is still comes from its content.
+    pub fn open_as(path: &Path, kind: Kind) -> Result<Medium> {
+        Medium::open_with(path, Some(kind))
+    }
+
+    fn open_with(path: &Path, forced: Option<Kind>) -> Result<Medium> {
         let name = path.display().to_string();
         let meta = std::fs::metadata(path)?;
+        if forced == Some(Kind::Folder) && !meta.is_dir() {
+            return Err(Error::Unsupported("not a folder".into()));
+        }
+        if meta.is_dir() && forced.is_some_and(|k| k != Kind::Folder) {
+            return Err(Error::Unsupported("a folder, not a file".into()));
+        }
         if meta.is_dir() {
             return Ok(Medium {
                 name,
@@ -131,9 +180,9 @@ impl Medium {
             files: d.on_disk().to_vec(),
             reader: Reader::Disc(d),
         };
-        match sniff(&head[..n], meta.len()) {
+        match sniff_as(forced, &head[..n], meta.len()) {
             Some(Sniff::Exe) => {
-                let mut medium = Medium::from_bytes(&name, std::fs::read(path)?)?;
+                let mut medium = Medium::installer(&name, std::fs::read(path)?)?;
                 medium.files = vec![path.to_path_buf()];
                 Ok(medium)
             }
@@ -146,7 +195,16 @@ impl Medium {
     /// Open a medium held in memory (`name` is for messages). A disc image opened so has no
     /// cue sheet: its data track only.
     pub fn from_bytes(name: &str, data: Vec<u8>) -> Result<Medium> {
-        let reader = match sniff(&data[..data.len().min(HEAD)], data.len() as u64) {
+        Medium::from_bytes_as(name, data, None)
+    }
+
+    fn installer(name: &str, data: Vec<u8>) -> Result<Medium> {
+        Medium::from_bytes_as(name, data, Some(Kind::InnoInstaller))
+    }
+
+    fn from_bytes_as(name: &str, data: Vec<u8>, forced: Option<Kind>) -> Result<Medium> {
+        let head = &data[..data.len().min(HEAD)];
+        let reader = match sniff_as(forced, head, data.len() as u64) {
             Some(Sniff::Exe) => Reader::Installer(Installer::parse(Blob::new(data))?),
             Some(Sniff::Image) => Reader::Disc(Disc::open_image(
                 &Place::Alone(name, Blob::new(data)),
@@ -295,12 +353,24 @@ impl Medium {
     /// place (so its companions beside it are found); an entry of an installer is read into
     /// memory.
     pub fn open_nested(&self, path: &str) -> Result<Medium> {
+        self.open_nested_with(path, None)
+    }
+
+    /// [`Medium::open_nested`], as the kind given (see [`Medium::open_as`]).
+    pub fn open_nested_as(&self, path: &str, kind: Kind) -> Result<Medium> {
+        self.open_nested_with(path, Some(kind))
+    }
+
+    fn open_nested_with(&self, path: &str, forced: Option<Kind>) -> Result<Medium> {
         let i = self
             .index(path)
             .ok_or_else(|| Error::NotFound(path.to_owned()))?;
         let rel = &self.entries()[i].path;
         if let Reader::Folder(f) = &self.reader {
-            return Medium::open(&f.path_of(rel));
+            return Medium::open_with(&f.path_of(rel), forced);
+        }
+        if forced == Some(Kind::Folder) {
+            return Err(Error::Unsupported("not a folder".into()));
         }
         let name = format!("{} → {rel}", self.name);
         let (dir, file) = rel.rsplit_once('/').unwrap_or(("", rel));
@@ -310,12 +380,101 @@ impl Medium {
             files: Vec::new(),
             reader: Reader::Disc(d),
         };
-        match sniff(&self.head(i, HEAD)?, self.entries()[i].size) {
-            Some(Sniff::Exe) => Medium::from_bytes(&name, self.read(rel)?),
+        match sniff_as(forced, &self.head(i, HEAD)?, self.entries()[i].size) {
+            Some(Sniff::Exe) => Medium::installer(&name, self.read(rel)?),
             Some(Sniff::Image) => Ok(disc(Disc::open_image(&place, file)?)),
             Some(Sniff::Sheet) => Ok(disc(Disc::open_sheet(&place, file)?)),
             None => Err(not_a_medium()),
         }
+    }
+
+    /// The media nested in this one, opened one at a time, in the order a scan opens them:
+    /// disc images (each bringing the cue sheets beside it that name it), then cue sheets
+    /// whose image is not beside them (so the missing image is reported), then executables
+    /// that are installers. An executable that is no installer is game data and is skipped;
+    /// anything else that fails to open is yielded with its error.
+    pub fn nested(&self) -> impl Iterator<Item = (String, Result<Medium>)> + '_ {
+        self.candidates()
+            .into_iter()
+            .filter_map(move |(path, kind)| match self.open_nested(&path) {
+                Err(Error::Unsupported(_)) if kind == Sniff::Exe => None,
+                r => Some((path, r)),
+            })
+    }
+
+    /// The entries worth opening as media, and what each looks like (see [`Medium::nested`]).
+    pub(crate) fn candidates(&self) -> Vec<(String, Sniff)> {
+        let mut sniffed: Vec<(usize, Sniff)> = Vec::new();
+        for (i, e) in self.entries().iter().enumerate() {
+            if let Ok(head) = self.head(i, HEAD)
+                && let Some(kind) = sniff(&head, e.size)
+            {
+                sniffed.push((i, kind));
+            }
+        }
+        let path = |i: usize| self.entries()[i].path.clone();
+        let mut out: Vec<(String, Sniff)> = Vec::new();
+        out.extend(
+            sniffed
+                .iter()
+                .filter(|s| s.1 == Sniff::Image)
+                .map(|&(i, k)| (path(i), k)),
+        );
+        for &(i, k) in sniffed.iter().filter(|s| s.1 == Sniff::Sheet) {
+            let p = path(i);
+            let (dir, name) = p.rsplit_once('/').unwrap_or(("", &p));
+            let text = self
+                .head(i, HEAD)
+                .map(|h| String::from_utf8_lossy(&h).into_owned())
+                .unwrap_or_default();
+            let beside = crate::disc::sheet_targets(name, &text).iter().any(|t| {
+                let full = if dir.is_empty() {
+                    t.clone()
+                } else {
+                    format!("{dir}/{t}")
+                };
+                self.entry(&full).is_some()
+            });
+            if !beside {
+                out.push((p, k));
+            }
+        }
+        out.extend(
+            sniffed
+                .iter()
+                .filter(|s| s.1 == Sniff::Exe)
+                .map(|&(i, k)| (path(i), k)),
+        );
+        out
+    }
+
+    /// Facts about the medium for a person exploring it (a disc's layout and sector format,
+    /// an installer's Inno version and compression), as (what, value) pairs.
+    pub fn details(&self) -> Vec<(&'static str, String)> {
+        match &self.reader {
+            Reader::Installer(i) => i.details().to_vec(),
+            Reader::Disc(d) => d.details(),
+            Reader::Folder(f) => vec![("files", f.entries().len().to_string())],
+        }
+    }
+
+    /// The files (or, nested, the bytes) the medium is made of, each with its size and
+    /// hashes: what a manifest's container variant names. None for a folder.
+    pub fn container_hashes(
+        &self,
+        progress: &mut dyn Progress,
+    ) -> Result<Vec<(String, u64, Digests)>> {
+        let pieces = self.container();
+        let total = pieces.iter().map(|p| p.1).sum();
+        let mut meter = Meter {
+            progress,
+            done: 0,
+            total,
+        };
+        pieces
+            .iter()
+            .map(|(name, size, p)| Ok((name.clone(), *size, p.digest(&mut meter)?)))
+            .collect()
     }
 
     /// The whole-container pieces, for matching a manifest's variants: the files on disk it

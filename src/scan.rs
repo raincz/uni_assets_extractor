@@ -5,16 +5,15 @@
 //! media, container first, then content, then resemblance (docs/manifest.md). The sets are
 //! then filled from what was recognised.
 
-use crate::disc::sheet_targets;
 use crate::manifest::{FileCheck, KnownMedium, Manifest, Verdict};
-use crate::medium::{HEAD, Meter, Sniff, sniff};
+use crate::medium::{Meter, Sniff};
 use crate::{Digests, Error, Kind, Medium, Quiet, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// How deep nested media are followed (a folder, an installer in it, a disc image in that).
-const MAX_DEPTH: usize = 4;
+pub(crate) const MAX_DEPTH: usize = 4;
 
 /// What a candidate holds.
 #[derive(Debug, Clone)]
@@ -308,7 +307,7 @@ impl Scan<'_, '_, '_> {
         // What is nested inside, first: `holds` needs it.
         let mut inside = Vec::new();
         if depth < MAX_DEPTH {
-            for (path, kind) in nested(m) {
+            for (path, kind) in m.candidates() {
                 let mut at = at.clone();
                 at.push(path.clone());
                 match m.open_nested(&path) {
@@ -387,56 +386,6 @@ impl Scan<'_, '_, '_> {
         inside.extend(here);
         Ok(inside)
     }
-}
-
-/// The entries of `m` worth opening as media, in the order to open them: disc images (each
-/// brings the cue sheets beside it that name it), then sheets whose image is not beside them
-/// (so the missing image is reported), then executables that may be installers.
-fn nested(m: &Medium) -> Vec<(String, Sniff)> {
-    let mut sniffed: Vec<(usize, Sniff)> = Vec::new();
-    for (i, e) in m.entries().iter().enumerate() {
-        if let Ok(head) = m.head(i, HEAD)
-            && let Some(kind) = sniff(&head, e.size)
-        {
-            sniffed.push((i, kind));
-        }
-    }
-    let path = |i: usize| m.entries()[i].path.clone();
-    let mut out: Vec<(String, Sniff)> = Vec::new();
-    for &(i, k) in &sniffed {
-        if k == Sniff::Image {
-            out.push((path(i), k));
-        }
-    }
-    for &(i, k) in &sniffed {
-        if k != Sniff::Sheet {
-            continue;
-        }
-        let p = path(i);
-        let dir = p.rsplit_once('/').map_or("", |(d, _)| d);
-        let name = p.rsplit('/').next().unwrap_or(&p);
-        let text = m
-            .head(i, HEAD)
-            .map(|h| String::from_utf8_lossy(&h).into_owned())
-            .unwrap_or_default();
-        let beside = sheet_targets(name, &text).iter().any(|t| {
-            let full = if dir.is_empty() {
-                t.clone()
-            } else {
-                format!("{dir}/{t}")
-            };
-            m.entry(&full).is_some()
-        });
-        if !beside {
-            out.push((p, k));
-        }
-    }
-    for &(i, k) in &sniffed {
-        if k == Sniff::Exe {
-            out.push((path(i), k));
-        }
-    }
-    out
 }
 
 fn fill_sets(manifest: &Manifest, found: &[Found]) -> Vec<SetStatus> {

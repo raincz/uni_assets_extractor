@@ -138,9 +138,25 @@ by size and hash. Roles can be `optional = true`. A mount names one role or one 
 medium; a mount with nothing to show (an optional role left empty) is skipped. A set with
 no mounts shows every role of the chosen alternative at the root, in role order.
 
-Writing hashes by hand is not expected: `KnownMedium::describe(id, &medium)` (and
-`uniextract describe <MEDIUM> <ID>`) prints a medium as a manifest entry, its container as
-one variant and every entry as an expected file, for the maintainer to trim.
+## Writing a manifest
+
+Nobody writes hashes by hand. Against copies in hand, with no manifest yet:
+
+1. `uniextract info <PATH>` and `uniextract tree <PATH>`: what each copy is and what is
+   nested in it (`--in` steps inside, `--as` forces a kind detection refuses and says why it
+   does not fit).
+2. `uniextract draft <PATH>... > media.toml`: every path given and every medium nested in
+   it described (`manifest::draft`, `KnownMedium::describe_with`): the container as one
+   variant, every entry as an expected file (by the MD5 the medium records when it records
+   one, else SHA-256), `holds` from the nesting, one set `game` with an alternative per
+   path. `--files <GLOB>` keeps only matching entries (for every medium described; `*` and
+   `?` within a folder, `**` across), `--container-only` none, `--markers` suggests up to
+   three marker paths per medium (its largest entries no other drafted medium has).
+3. The draft reads at once (`uniextract view media.toml <PATH> game`): enough to explore a
+   copy's data from a local, uncommitted manifest.
+4. For the game's real manifest: merge copies of one disc into one medium with several
+   variants, trim the expected files to what the game reads, write verdicts and notes, name
+   the roles, add mounts.
 
 Not every check fits in data (one port's content id skips the unused tail of packed
 files). A manifest built in code could carry a probe: a function given the opened medium

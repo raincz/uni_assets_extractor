@@ -68,6 +68,7 @@ pub(crate) struct Installer {
     entries: Vec<Entry>,
     sources: Vec<Source>,
     gog: bool,
+    details: Vec<(&'static str, String)>,
 }
 
 impl Installer {
@@ -83,6 +84,32 @@ impl Installer {
         if !gog {
             found = plain_entries(&inst);
         }
+        let v = inst.version();
+        let mut details = vec![("inno setup", format!("{}.{}.{}.{}", v.a, v.b, v.c, v.d))];
+        if let Some(h) = inst.header() {
+            details.extend(h.app_name().map(|n| ("product", n.to_owned())));
+            details.extend(h.app_version().map(|n| ("product version", n.to_owned())));
+        }
+        details.push((
+            "compression",
+            format!("{:?}", inst.compression()).to_lowercase(),
+        ));
+        details.push((
+            "data",
+            if inst.offset_table().offset_setup1 == 0 {
+                "in separate setup-N.bin slices".into()
+            } else {
+                "inside the EXE".into()
+            },
+        ));
+        details.push((
+            "files named by",
+            if gog {
+                "GOG's install hooks".into()
+            } else {
+                "their {app} destinations".into()
+            },
+        ));
         drop(inst);
         let (entries, sources) = found.into_iter().unzip();
         Ok(Installer {
@@ -90,6 +117,7 @@ impl Installer {
             entries,
             sources,
             gog,
+            details,
         })
     }
 
@@ -100,6 +128,10 @@ impl Installer {
 
     pub fn entries(&self) -> &[Entry] {
         &self.entries
+    }
+
+    pub fn details(&self) -> &[(&'static str, String)] {
+        &self.details
     }
 
     /// The installer's own bytes.

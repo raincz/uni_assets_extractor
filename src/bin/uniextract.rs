@@ -1,39 +1,49 @@
-//! `uniextract`: look into and unpack retail media from the command line.
+//! `uniextract`: look into retail media, write manifests for them, and check and read a
+//! game's data with one.
 //!
-//! usage: uniextract list <MEDIUM> [--in <ENTRY>]...
-//!        uniextract extract <MEDIUM> [--in <ENTRY>]... <DIR>
-//!        uniextract describe <MEDIUM> [--in <ENTRY>]... <ID>
-//!        uniextract track <MEDIUM> [--in <ENTRY>]... <N>
-//!        uniextract scan <MANIFEST.toml> <PATH>
-//!        uniextract status|verify <MANIFEST.toml> <STORE>
-//!        uniextract import <MANIFEST.toml> <STORE> <PATH> [--replace]
-//!        uniextract view <MANIFEST.toml> <PATH> <SET> [<FILE>]
+//! Exploring (no manifest needed):
+//!   uniextract info <MEDIUM>          what it is: kind, details, its files and their hashes,
+//!                                     tracks, entries, the media nested in it
+//!   uniextract tree <MEDIUM>          the media nested in it, as a scan sees them
+//!   uniextract list <MEDIUM>          its entries (and a disc's tracks)
+//!   uniextract extract <MEDIUM> <DIR> every entry, written under DIR
+//!   uniextract track <MEDIUM> <N>     a disc's track N to standard output (audio: 16-bit
+//!                                     stereo PCM at 44,100 Hz)
+//!   uniextract describe <MEDIUM> <ID> [--files <GLOB>]... [--container-only]
+//!                                     the medium as one manifest entry (TOML)
+//!   uniextract draft <PATH>... [--files <GLOB>]... [--container-only] [--markers]
+//!                                     a first manifest for copies in hand: every path and
+//!                                     every medium nested in them, `holds` filled in, one
+//!                                     set with an alternative per path
 //!
-//! MEDIUM: a GOG offline installer (`setup_*.exe`), another Inno installer, a disc image (any
-//! of its parts: the image, a `.cue`, `.ins` or `.ccd`), or a folder. `track` writes a disc's
-//! track N to standard output (raw sectors: for audio, 16-bit stereo PCM at 44,100 Hz).
-//! `--in ENTRY` opens an entry of it as a medium in turn (an installer in a folder), and can
-//! repeat. `describe` prints the medium as a manifest entry (TOML) under the id given, for a
-//! game's maintainer to trim; `scan` reports what PATH holds against a manifest
-//! (docs/manifest.md). `status` and `verify` report what a game's data folder (STORE) holds,
-//! quickly or with every hash and checksum; `import` copies every usable medium PATH holds
-//! into STORE as it is (the outermost, when one holds another). `view` lists set SET's files
-//! as one tree over what PATH holds (a store, or any candidate), with the medium each comes
-//! from, or writes FILE from it to standard output.
+//! With a manifest (docs/manifest.md):
+//!   uniextract scan <MANIFEST.toml> <PATH>
+//!   uniextract status|verify <MANIFEST.toml> <STORE>
+//!   uniextract import <MANIFEST.toml> <STORE> <PATH> [--replace]
+//!   uniextract view <MANIFEST.toml> <PATH> <SET> [<FILE>]
+//!
+//! MEDIUM: a GOG or other Inno installer, a disc image (any of its parts: the image, a `.cue`,
+//! `.ins` or `.ccd`), or a folder; then `--in <ENTRY>` opens an entry of it as a medium in
+//! turn (repeatable), and `--as <KIND>` opens the last one as that kind, skipping detection
+//! (installer, disc, folder): for what detection refuses, and to hear why.
 
 use std::path::Path;
 use std::process::ExitCode;
-use uni_assets_extractor::manifest::KnownMedium;
-use uni_assets_extractor::{Manifest, MatchedBy, Medium, Progress, Report, Store, View};
+use uni_assets_extractor::manifest::{self, DescribeOptions, DraftOptions, KnownMedium};
+use uni_assets_extractor::{
+    Kind, Manifest, MatchedBy, Medium, Progress, Quiet, Report, Store, View,
+};
 
-const USAGE: &str = "usage: uniextract list <MEDIUM> [--in <ENTRY>]...
-       uniextract extract <MEDIUM> [--in <ENTRY>]... <DIR>
-       uniextract describe <MEDIUM> [--in <ENTRY>]... <ID>
-       uniextract track <MEDIUM> [--in <ENTRY>]... <N>
+const USAGE: &str = "usage: uniextract info|tree|list <MEDIUM>
+       uniextract extract <MEDIUM> <DIR>
+       uniextract track <MEDIUM> <N>
+       uniextract describe <MEDIUM> <ID> [--files <GLOB>]... [--container-only]
+       uniextract draft <PATH>... [--files <GLOB>]... [--container-only] [--markers]
        uniextract scan <MANIFEST.toml> <PATH>
        uniextract status|verify <MANIFEST.toml> <STORE>
        uniextract import <MANIFEST.toml> <STORE> <PATH> [--replace]
-       uniextract view <MANIFEST.toml> <PATH> <SET> [<FILE>]";
+       uniextract view <MANIFEST.toml> <PATH> <SET> [<FILE>]
+MEDIUM: <PATH> [--in <ENTRY>]... [--as installer|disc|folder]";
 
 struct Dots {
     last: u64,
@@ -49,19 +59,140 @@ impl Progress for Dots {
     }
 }
 
-/// Open MEDIUM and follow `--in ENTRY`s; returns the medium and the arguments left.
+/// Open MEDIUM: a path, `--in ENTRY`s, and `--as KIND` for the last one. Returns the medium
+/// and the arguments left.
 fn open(args: &[String]) -> Result<(Medium, &[String]), String> {
-    let (medium, mut rest) = args.split_first().ok_or(USAGE)?;
-    let mut m = Medium::open(Path::new(medium)).map_err(|e| format!("{medium}: {e}"))?;
-    while let [flag, entry, tail @ ..] = rest
-        && flag == "--in"
-    {
-        m = m
-            .open_nested(entry)
-            .map_err(|e| format!("{} → {entry}: {e}", m.name()))?;
-        rest = tail;
+    let (path, mut rest) = args.split_first().ok_or(USAGE)?;
+    let mut steps: Vec<&str> = Vec::new();
+    let mut kind: Option<Kind> = None;
+    loop {
+        match rest {
+            [flag, entry, tail @ ..] if flag == "--in" && kind.is_none() => {
+                steps.push(entry);
+                rest = tail;
+            }
+            [flag, k, tail @ ..] if flag == "--as" => {
+                kind = Some(
+                    k.parse()
+                        .map_err(|e: uni_assets_extractor::Error| e.to_string())?,
+                );
+                rest = tail;
+            }
+            _ => break,
+        }
+    }
+    let last = steps.len();
+    let as_kind = |n: usize| if n == last { kind } else { None };
+    let mut m = match as_kind(0) {
+        Some(k) => Medium::open_as(Path::new(path), k),
+        None => Medium::open(Path::new(path)),
+    }
+    .map_err(|e| format!("{path}: {e}"))?;
+    for (n, entry) in steps.iter().enumerate() {
+        m = match as_kind(n + 1) {
+            Some(k) => m.open_nested_as(entry, k),
+            None => m.open_nested(entry),
+        }
+        .map_err(|e| format!("{} → {entry}: {e}", m.name()))?;
     }
     Ok((m, rest))
+}
+
+fn load(manifest: &str) -> Result<Manifest, String> {
+    let text = std::fs::read_to_string(manifest).map_err(|e| format!("{manifest}: {e}"))?;
+    Manifest::from_toml(&text).map_err(|e| format!("{manifest}: {e}"))
+}
+
+/// `--files GLOB`s, `--container-only` and `--markers` out of `args`; the rest returned.
+fn describe_flags(args: &[String]) -> Result<(DraftOptions, Vec<&String>), String> {
+    let mut opts = DraftOptions::default();
+    let mut rest = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--files" => opts.describe.files.push(it.next().ok_or(USAGE)?.clone()),
+            "--container-only" => opts.describe.container_only = true,
+            "--markers" => opts.markers = 3,
+            _ => rest.push(a),
+        }
+    }
+    Ok((opts, rest))
+}
+
+fn mib(bytes: u64) -> String {
+    format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+}
+
+/// One line about a medium: kind, entries, tracks.
+fn summary(m: &Medium) -> String {
+    let mut s = format!("{}, {} entries", m.kind().label(), m.entries().len());
+    let tracks = m.tracks();
+    let audio = tracks.iter().filter(|t| t.audio).count();
+    match (tracks.len(), audio) {
+        (0, _) => {}
+        (1, 0) => s += ", data track only",
+        (n, a) => s += &format!(", {n} tracks ({a} audio)"),
+    }
+    s
+}
+
+fn info(m: &Medium) -> Result<(), String> {
+    println!("{}", m.name());
+    println!("  kind: {}", m.kind().label());
+    for (what, value) in m.details() {
+        println!("  {what}: {value}");
+    }
+    if let Some(id) = m.gog_product_id() {
+        println!("  GOG product: {id}");
+    }
+    let total: u64 = m.entries().iter().map(|e| e.size).sum();
+    println!("  entries: {} ({})", m.entries().len(), mib(total));
+    let pieces = m.container_hashes(&mut Quiet).map_err(|e| e.to_string())?;
+    if !pieces.is_empty() {
+        println!("  made of:");
+        for (name, size, d) in pieces {
+            println!("    {size:>12}  sha256 {}  {name}", d.sha256);
+        }
+    }
+    let tracks = m.tracks();
+    if !tracks.is_empty() {
+        println!("  tracks:");
+        for t in tracks {
+            let kind = if t.audio { "audio" } else { "data" };
+            let secs = t.sectors as f64 / 75.0;
+            println!(
+                "    {:>2}  {kind:<5}  {:>7} sectors  {:>3}:{:04.1}",
+                t.number,
+                t.sectors,
+                (secs / 60.0) as u32,
+                secs % 60.0
+            );
+        }
+    }
+    let mut nested = m.nested().peekable();
+    if nested.peek().is_some() {
+        println!("  nested:");
+        for (path, r) in nested {
+            match r {
+                Ok(child) => println!("    {path}  ({})", summary(&child)),
+                Err(e) => println!("    {path}  (cannot open: {e})"),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn tree(m: &Medium, label: &str, depth: usize) {
+    println!("{}{label}  ({})", "  ".repeat(depth), summary(m));
+    if depth >= 4 {
+        return;
+    }
+    for (path, r) in m.nested() {
+        match r {
+            Ok(child) => tree(&child, &path, depth + 1),
+            Err(e) => println!("{}{path}  (cannot open: {e})", "  ".repeat(depth + 1)),
+        }
+    }
 }
 
 fn print_report(r: &Report) {
@@ -113,11 +244,6 @@ fn print_report(r: &Report) {
             }
         }
     }
-}
-
-fn load(manifest: &str) -> Result<Manifest, String> {
-    let text = std::fs::read_to_string(manifest).map_err(|e| format!("{manifest}: {e}"))?;
-    Manifest::from_toml(&text).map_err(|e| format!("{manifest}: {e}"))
 }
 
 /// The usable media found, the outermost only where several share the same files.
@@ -204,7 +330,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 [f] => {
                     use std::io::Write;
                     let mut out = std::io::stdout().lock();
-                    view.extract(f, &mut out, &mut uni_assets_extractor::Quiet)
+                    view.extract(f, &mut out, &mut Quiet)
                         .map_err(|e| format!("{f}: {e}"))?;
                     out.flush().map_err(|e| e.to_string())?;
                 }
@@ -212,10 +338,28 @@ fn run(args: &[String]) -> Result<(), String> {
             }
             return Ok(());
         }
+        ("draft", args) => {
+            let (opts, paths) = describe_flags(args)?;
+            if paths.is_empty() {
+                return Err(USAGE.into());
+            }
+            let paths: Vec<&Path> = paths.iter().map(|p| Path::new(p.as_str())).collect();
+            let d = manifest::draft(&paths, &opts).map_err(|e| e.to_string())?;
+            for n in &d.notes {
+                eprintln!("note: {n}");
+            }
+            print!("{}", d.manifest.to_toml());
+            return Ok(());
+        }
         _ => {}
     }
     let (m, rest) = open(rest)?;
     match (cmd.as_str(), rest) {
+        ("info", []) => info(&m),
+        ("tree", []) => {
+            tree(&m, m.name(), 0);
+            Ok(())
+        }
         ("list", []) => {
             println!("# {} ({})", m.name(), m.kind().label());
             if let Some(id) = m.gog_product_id() {
@@ -242,13 +386,18 @@ fn run(args: &[String]) -> Result<(), String> {
             use std::io::Write;
             let n: u32 = n.parse().map_err(|_| USAGE.to_owned())?;
             let mut out = std::io::stdout().lock();
-            m.extract_track(n, &mut out, &mut uni_assets_extractor::Quiet)
+            m.extract_track(n, &mut out, &mut Quiet)
                 .map_err(|e| e.to_string())?;
             out.flush().map_err(|e| e.to_string())?;
             Ok(())
         }
-        ("describe", [id]) => {
-            let km = KnownMedium::describe(id, &m).map_err(|e| e.to_string())?;
+        ("describe", [id, flags @ ..]) => {
+            let (opts, extra) = describe_flags(flags)?;
+            if !extra.is_empty() {
+                return Err(USAGE.into());
+            }
+            let opts: &DescribeOptions = &opts.describe;
+            let km = KnownMedium::describe_with(id, &m, opts).map_err(|e| e.to_string())?;
             let manifest = Manifest {
                 media: vec![km],
                 sets: Vec::new(),
