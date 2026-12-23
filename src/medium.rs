@@ -8,6 +8,7 @@
 //! Which reader sits behind a kind (a third-party crate, a workaround, our own code) is not
 //! part of the interface (docs/design.md).
 
+use crate::hash::{Digests, Hasher};
 use crate::{Entry, Error, Progress, Quiet, Result, folder::Folder, gog::Installer};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -61,7 +62,7 @@ pub struct Medium {
 
 /// The first bytes of a file are enough to rule it out as a medium (so a folder walk does
 /// not read every large data file whole). True means "worth opening", not "is one".
-fn may_be_medium(head: &[u8]) -> bool {
+pub(crate) fn may_be_medium(head: &[u8]) -> bool {
     head.starts_with(b"MZ")
 }
 
@@ -211,7 +212,62 @@ impl Medium {
         }
     }
 
-    fn index(&self, path: &str) -> Option<usize> {
+    /// The whole-container pieces, for matching a manifest's variants: the files on disk it
+    /// is made of, or its bytes when it was opened from memory. None for a folder.
+    pub(crate) fn container(&self) -> Vec<(String, u64, Piece<'_>)> {
+        match &self.reader {
+            Reader::Folder(_) => Vec::new(),
+            Reader::Installer(i) if self.files.is_empty() => {
+                vec![(
+                    self.name.clone(),
+                    i.bytes().len() as u64,
+                    Piece::Bytes(i.bytes()),
+                )]
+            }
+            Reader::Installer(_) => self
+                .files
+                .iter()
+                .map(|p| {
+                    let size = std::fs::metadata(p).map_or(0, |m| m.len());
+                    (p.display().to_string(), size, Piece::File(p))
+                })
+                .collect(),
+        }
+    }
+
+    /// The hashes of entry `i`, read in full (so the medium's own checks run too).
+    pub(crate) fn digest(&self, i: usize) -> Result<Digests> {
+        let mut h = Hasher::default();
+        self.unpack(i, &mut h, &mut Quiet, &mut 0, self.entries()[i].size)?;
+        Ok(h.finish())
+    }
+
+    /// The first `n` bytes of entry `i` (no checks: for telling what it is).
+    pub(crate) fn head(&self, i: usize, n: usize) -> Result<Vec<u8>> {
+        struct Head(Vec<u8>, usize);
+        impl Write for Head {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                let room = self.1 - self.0.len();
+                self.0.extend_from_slice(&buf[..buf.len().min(room)]);
+                if self.0.len() == self.1 {
+                    return Err(std::io::Error::other("enough"));
+                }
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut w = Head(Vec::with_capacity(n), n);
+        match self.unpack(i, &mut w, &mut Quiet, &mut 0, 0) {
+            Ok(()) => Ok(w.0),
+            Err(_) if w.0.len() == n => Ok(w.0),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The index of the entry at `path` (slash style and case ignored).
+    pub(crate) fn index(&self, path: &str) -> Option<usize> {
         let path = path.replace('\\', "/");
         self.entries()
             .iter()
@@ -240,6 +296,25 @@ impl std::fmt::Debug for Medium {
             .field("kind", &self.kind())
             .field("entries", &self.entries().len())
             .finish()
+    }
+}
+
+/// Where a container's bytes are.
+pub(crate) enum Piece<'a> {
+    File(&'a Path),
+    Bytes(&'a [u8]),
+}
+
+impl Piece<'_> {
+    pub fn digest(&self) -> Result<Digests> {
+        let mut h = Hasher::default();
+        match self {
+            Piece::File(p) => {
+                std::io::copy(&mut std::fs::File::open(p)?, &mut h)?;
+            }
+            Piece::Bytes(b) => h.write_all(b)?,
+        }
+        Ok(h.finish())
     }
 }
 

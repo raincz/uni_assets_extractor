@@ -40,8 +40,21 @@ let exe = m.read("GAME/GAME.EXE")?; // case and slash style ignored; checksums v
 
 An entry that is itself a medium (an installer in a folder) opens with `m.open_nested(path)`.
 
-Command line: `uniextract list <MEDIUM> [--in <ENTRY>]...`,
-`uniextract extract <MEDIUM> [--in <ENTRY>]... <DIR>`.
+Which release a candidate is, the game declares in a manifest of its known media and the
+sets it can run from ([docs/manifest.md](docs/manifest.md)):
+
+```rust
+let manifest = uni_assets_extractor::Manifest::from_toml(include_str!("media.toml"))?;
+let report = uni_assets_extractor::scan("/path/the/player/picked".as_ref(), &manifest)?;
+if report.sets[0].satisfied() { /* import report.found[..].files as they are */ }
+```
+
+Command line:
+
+- `uniextract list <MEDIUM> [--in <ENTRY>]...`
+- `uniextract extract <MEDIUM> [--in <ENTRY>]... <DIR>`
+- `uniextract describe <MEDIUM> [--in <ENTRY>]... <ID>`: the medium as a manifest entry
+- `uniextract scan <MANIFEST.toml> <PATH>`: what PATH holds, against the manifest
 
 ## Tests
 
@@ -51,7 +64,7 @@ Command line: `uniextract list <MEDIUM> [--in <ENTRY>]...`,
 ## Docs
 
 - [docs/design.md](docs/design.md): what it is for, the principles, the API's shape.
-- [docs/manifest.md](docs/manifest.md): draft of the manifest and media API (games declare their media).
+- [docs/manifest.md](docs/manifest.md): the manifest and media API: games declare their media (partly built).
 - [docs/formats.md](docs/formats.md): the media formats as this crate reads them.
 - [docs/roadmap.md](docs/roadmap.md): milestones and open decisions.
 

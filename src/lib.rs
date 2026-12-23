@@ -12,9 +12,17 @@
 
 mod folder;
 mod gog;
+mod hash;
+pub mod manifest;
 mod medium;
+mod scan;
 
+pub use hash::Digests;
+pub use manifest::Manifest;
 pub use medium::{Kind, Medium};
+pub use scan::{
+    AlternativeStatus, Found, MatchedBy, Report, RoleStatus, SetStatus, Unrecognised, scan,
+};
 
 use std::fmt;
 
@@ -32,6 +40,8 @@ pub enum Error {
     Cancelled,
     /// Reading or writing failed.
     Io(std::io::Error),
+    /// The game's manifest is malformed (a mistake of the game's, not the player's).
+    Manifest(String),
 }
 
 impl fmt::Display for Error {
@@ -41,6 +51,7 @@ impl fmt::Display for Error {
             Error::NotFound(p) => write!(f, "no {p} in it"),
             Error::Cancelled => f.write_str("cancelled"),
             Error::Io(e) => write!(f, "{e}"),
+            Error::Manifest(s) => write!(f, "manifest: {s}"),
         }
     }
 }

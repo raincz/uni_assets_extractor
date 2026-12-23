@@ -102,6 +102,11 @@ impl Installer {
         &self.entries
     }
 
+    /// The installer's own bytes.
+    pub fn bytes(&self) -> &[u8] {
+        &self.data
+    }
+
     /// Entry `i`, unpacked into `w` as it streams, every part's and the whole file's MD5 and
     /// size checked.
     pub fn unpack(

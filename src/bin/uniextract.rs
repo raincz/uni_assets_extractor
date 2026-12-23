@@ -2,17 +2,24 @@
 //!
 //! usage: uniextract list <MEDIUM> [--in <ENTRY>]...
 //!        uniextract extract <MEDIUM> [--in <ENTRY>]... <DIR>
+//!        uniextract describe <MEDIUM> [--in <ENTRY>]... <ID>
+//!        uniextract scan <MANIFEST.toml> <PATH>
 //!
 //! MEDIUM: a GOG offline installer (`setup_*.exe`), another Inno installer, or a folder.
 //! `--in ENTRY` opens an entry of it as a medium in turn (an installer in a folder), and can
-//! repeat. More kinds follow (docs/roadmap.md).
+//! repeat. `describe` prints the medium as a manifest entry (TOML) under the id given, for a
+//! game's maintainer to trim; `scan` reports what PATH holds against a manifest
+//! (docs/manifest.md).
 
 use std::path::Path;
 use std::process::ExitCode;
-use uni_assets_extractor::{Medium, Progress};
+use uni_assets_extractor::manifest::KnownMedium;
+use uni_assets_extractor::{Manifest, MatchedBy, Medium, Progress, Report};
 
-const USAGE: &str = "usage: uniextract list <MEDIUM> [--in <ENTRY>]...\n       \
-                     uniextract extract <MEDIUM> [--in <ENTRY>]... <DIR>";
+const USAGE: &str = "usage: uniextract list <MEDIUM> [--in <ENTRY>]...
+       uniextract extract <MEDIUM> [--in <ENTRY>]... <DIR>
+       uniextract describe <MEDIUM> [--in <ENTRY>]... <ID>
+       uniextract scan <MANIFEST.toml> <PATH>";
 
 struct Dots {
     last: u64,
@@ -28,9 +35,9 @@ impl Progress for Dots {
     }
 }
 
-fn run(args: &[String]) -> Result<(), String> {
-    let (cmd, rest) = args.split_first().ok_or(USAGE)?;
-    let (medium, mut rest) = rest.split_first().ok_or(USAGE)?;
+/// Open MEDIUM and follow `--in ENTRY`s; returns the medium and the arguments left.
+fn open(args: &[String]) -> Result<(Medium, &[String]), String> {
+    let (medium, mut rest) = args.split_first().ok_or(USAGE)?;
     let mut m = Medium::open(Path::new(medium)).map_err(|e| format!("{medium}: {e}"))?;
     while let [flag, entry, tail @ ..] = rest
         && flag == "--in"
@@ -40,6 +47,71 @@ fn run(args: &[String]) -> Result<(), String> {
             .map_err(|e| format!("{} → {entry}: {e}", m.name()))?;
         rest = tail;
     }
+    Ok((m, rest))
+}
+
+fn print_report(r: &Report) {
+    for f in &r.found {
+        let by = match f.by {
+            MatchedBy::Container { variant } => format!("container, variant {}", variant + 1),
+            MatchedBy::Content => "content (container not a listed variant)".into(),
+            MatchedBy::Resembles => "resembles only".into(),
+        };
+        println!("found {} ({}): {}", f.id, f.title, f.location());
+        println!("  {} by {by}; verdict {:?}", f.kind.label(), f.verdict);
+        for n in &f.notes {
+            println!("  note: {n}");
+        }
+        for p in &f.problems {
+            println!("  problem: {p}");
+        }
+    }
+    for u in &r.unrecognised {
+        println!("unrecognised {}: {}", u.kind.label(), u.at.join(" → "));
+        for p in &u.problems {
+            println!("  problem: {p}");
+        }
+    }
+    for s in &r.sets {
+        match s.chosen {
+            Some(a) => {
+                println!("set {}: satisfied (alternative {})", s.id, a + 1);
+                for role in &s.alternatives[a].roles {
+                    if let Some(i) = role.filled {
+                        println!("  {}: {}", role.role, r.found[i].id);
+                    }
+                }
+            }
+            None => {
+                println!("set {}: not satisfied", s.id);
+                for (n, alt) in s.alternatives.iter().enumerate() {
+                    let missing: Vec<&str> = alt
+                        .roles
+                        .iter()
+                        .filter(|r| !r.optional && r.filled.is_none())
+                        .map(|r| r.role.as_str())
+                        .collect();
+                    println!("  alternative {}: missing {}", n + 1, missing.join(", "));
+                }
+            }
+        }
+    }
+}
+
+fn run(args: &[String]) -> Result<(), String> {
+    let (cmd, rest) = args.split_first().ok_or(USAGE)?;
+    if cmd == "scan" {
+        let [manifest, path] = rest else {
+            return Err(USAGE.into());
+        };
+        let text = std::fs::read_to_string(manifest).map_err(|e| format!("{manifest}: {e}"))?;
+        let manifest = Manifest::from_toml(&text).map_err(|e| e.to_string())?;
+        let report = uni_assets_extractor::scan(Path::new(path), &manifest)
+            .map_err(|e| format!("{path}: {e}"))?;
+        print_report(&report);
+        return Ok(());
+    }
+    let (m, rest) = open(rest)?;
     match (cmd.as_str(), rest) {
         ("list", []) => {
             println!("# {} ({})", m.name(), m.kind().label());
@@ -57,6 +129,15 @@ fn run(args: &[String]) -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
             eprintln!();
             println!("{} files into {dir}", written.len());
+            Ok(())
+        }
+        ("describe", [id]) => {
+            let km = KnownMedium::describe(id, &m).map_err(|e| e.to_string())?;
+            let manifest = Manifest {
+                media: vec![km],
+                sets: Vec::new(),
+            };
+            print!("{}", manifest.to_toml());
             Ok(())
         }
         _ => Err(USAGE.into()),

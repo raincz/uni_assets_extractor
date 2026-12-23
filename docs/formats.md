@@ -23,8 +23,11 @@ isn't obvious.
   `BeforeInstall` hook is `before_install('<file md5>', '<install path>', <part count>)`;
   every part's `AfterInstall` hook is `after_install('<part md5>', <stored size>, <real
   size>)`. The other parts follow the first directly, with no `BeforeInstall`.
-  `before_install_dependency(…)` entries are GOG's bundled runtimes (DOSBox, ScummVM,
-  redistributables), never game data. Hook arguments are Pascal literals: `''` is a quote.
+  `before_install_dependency(…)` entries are GOG's shared runtimes and redistributables,
+  never game data, and are skipped. Not every bundled runtime uses it: some installers
+  ship DOSBox as ordinary files (`DOSBox/…`), listed like the game's own; a game's manifest
+  names the files it needs, so they do no harm. Hook arguments are Pascal literals: `''` is
+  a quote.
 - **Product id:** the installer installs `goggame-<id>.info` (and `.ico`); `<id>` is GOG's
   product number, the cheapest way to tell which game an installer is.
 

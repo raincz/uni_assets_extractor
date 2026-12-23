@@ -12,7 +12,18 @@ publish = false
 innospect = "0.2.0"
 flate2 = "1"
 md-5 = "0.11"
+# Manifest hashes (SHA-256 is the default; MD5 for what GOG records).
+sha2 = "0.11"
+# The manifest types derive these, so a game can load them from any format.
+serde = { version = "1", features = ["derive"] }
+# `Manifest::from_toml` and the CLI's `scan`/`describe`.
+toml = { version = "1", optional = true }
+
+[features]
+default = ["toml"]
+toml = ["dep:toml"]
 
 [[bin]]
 name = "uniextract"
 path = "src/bin/uniextract.rs"
+required-features = ["toml"]

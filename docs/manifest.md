@@ -1,6 +1,6 @@
 # Manifest and media API (draft)
 
-Status: proposal, not built. It will change as the two ports adopt it.
+Status: partly built (see "Build order"). It will change as the two ports adopt it.
 
 ## What the two ports do today, and what they share
 
@@ -66,75 +66,81 @@ A known medium is recognised two ways, and the manifest can give both:
 The container check is the fast, exact path; the content check is the fallback and the
 description of what the medium must hold.
 
-Recognition can also be partial: **markers** (paths that only this product has) give
-"looks like this product, not a known release", so a game can still accept an unknown dump
-with a warning, as one port does today.
+Recognition can also be partial: **markers** (paths that only this product has), or some
+but not all of the expected files, give "resembles this medium, not a known copy", with
+what differs listed. A resemblance never fills a role on its own; the report shows it, and
+a game that wants to accept unknown dumps with a warning (as one port does today) decides
+so itself.
 
-Hashes: SHA-256 by default; MD5, SHA-1 and CRC32 accepted too, so GOG's own MD5s can be used
-without rehashing and dump databases (Redump, TOSEC) could be read later. A hash may cover a
-byte range of a file or track (one port recognises a damaged rip by the first 64 sectors of
-an audio track).
+Hashes: SHA-256 and MD5 today (MD5 so GOG's own records answer a check without unpacking
+the file). Later, if needed: SHA-1 and CRC32 for dump databases (Redump, TOSEC), and hashes
+of a byte range of a file or audio track (one port recognises a damaged rip by the first
+64 sectors of a track).
 
 ## The manifest
 
-Data first: Rust values, so a game can build it in code; a TOML (or JSON) form for games
-that keep it as a data file, behind a feature. Roughly:
+Plain data (`src/manifest.rs`): Rust values a game can build in code, serde-derived so any
+format loads it; `Manifest::from_toml` with the `toml` feature (on by default). In TOML:
 
 ```toml
 [[medium]]
 id = "installer-gog"
 title = "GOG offline installer"
-verdict = "good"
-variants = [
-  { files = ["setup_game_1.0_(28044).exe"], sha256 = ["…"] },
-  { files = ["setup_game_1.1_(31337).exe", "setup_game_1.1_(31337)-1.bin"], sha256 = ["…", "…"],
-    note = "a later repack; same game files" },
+holds = ["cd-gog"]                 # must be nested inside, checked by content
+
+[[medium.variant]]                 # one container that is this medium
+files = [{ path = "setup_game_1.0_(28044).exe", size = 300567928, sha256 = "…" }]
+
+[[medium.variant]]                 # another that works too
+note = "a later repack; same game files"
+files = [
+  { path = "setup_game_1.1_(31337).exe", size = 1048576, sha256 = "…" },
+  { path = "setup_game_1.1_(31337)-1.bin", size = 299999999, sha256 = "…" },
 ]
-holds = ["cd-gog"]        # what must be inside, checked by content
 
 [[medium]]
 id = "cd-gog"
 title = "CD image, GOG release"
-verdict = "good"
-variants = [{ sha256 = ["…"] }]
-files = [
-  { path = "LEVELS/LEVELS.DAT", sha256 = "…" },
-  { path = "DATA/PAL0-0.DAT",   sha256 = "…" },
+files = [                          # what must be inside, by path (case ignored)
+  { path = "LEVELS/LEVELS.DAT", size = 123456, sha256 = "…" },
+  { path = "DATA/PAL0-0.DAT", size = 768, md5 = "…" },
 ]
 
 [[medium]]
-id = "cd-retail-damaged-audio"
-title = "Retail CD dump, damaged audio"
-verdict = { usable = "the first seconds of the audio tracks are damaged" }
-files = [{ path = "LEVELS/LEVELS.DAT", sha256 = "…" }]
-tracks = [{ track = 3, sectors = "0..64", sha256 = "…" }]
-
-[[medium]]
-id = "cd-unknown"
-title = "Unknown CD release"
-verdict = { unknown = "not a known release; it may be damaged" }
+id = "cd-retail"
+title = "Retail CD dump"
+verdict = { flawed = "the first seconds of the audio tracks are damaged" }
+files = [{ path = "LEVELS/LEVELS.DAT", size = 123456, sha256 = "…" }]
 markers = ["LEVELS/LEVELS.DAT", "DATA/PAL0-0.DAT"]
 
 [[set]]
 id = "game"
-alternatives = [
-  { cd = ["cd-gog", "cd-retail-damaged-audio", "cd-unknown"] },
-]
-
-[set.view]
-mounts = [{ role = "cd", at = "", from = "" }]
+[[set.alternative]]                # in order of preference
+roles = [{ role = "cd", media = ["installer-gog", "cd-gog", "cd-retail"] }]
 ```
 
+Verdicts: `"good"` (the default), `{ flawed = "…" }` (usable, tell the player),
+`{ unusable = "…" }` (known, never fills a role). A file without a `path` is found anywhere
+by size and hash. Roles can be `optional = true`. Views (the mounts of a set, step 4) are
+not in the format yet.
+
+Writing hashes by hand is not expected: `KnownMedium::describe(id, &medium)` (and
+`uniextract describe <MEDIUM> <ID>`) prints a medium as a manifest entry, its container as
+one variant and every entry as an expected file, for the maintainer to trim.
+
 Not every check fits in data (one port's content id skips the unused tail of packed
-files). A manifest built in code can carry a probe: a function given the opened medium that
-returns a verdict or nothing. Data where possible, code where not.
+files). A manifest built in code could carry a probe: a function given the opened medium
+that returns a verdict or nothing. Not built until a game needs it.
 
 ## Calls
 
-- `scan(path, &manifest) -> Report`: open what the player pointed at (file or folder,
-  recursing into nested media), recognise known media in it. The report lists each medium
-  found with its verdict and notes, damaged entries (checksum failures), what each set still
-  lacks, and which stored files an import would copy.
+- `scan(path, &manifest) -> Report` (built): open what the player pointed at (file or
+  folder, following nested media four levels deep), recognise known media in it. The
+  report lists each known medium found (where, how: container, content or resemblance,
+  verdict, notes, what differs, and the files on disk an import would copy), the media met
+  that match nothing known (with why, if they could not be read), and every set: the first
+  satisfied alternative and which found medium fills each role, or what each alternative
+  lacks. A medium matched by its container is not looked into.
 - `Store::open(dir, &manifest)` then `store.status() -> Status`: per set, satisfied or not,
   by which alternative, with verdicts and notes, or what is missing. Fast: the store keeps a
   small index (path, size, modification time, hashes, recognised ids) and trusts it while
@@ -155,7 +161,7 @@ the game asks for another; combining pieces from several copies stays the game's
 1. `Medium` over what reads today (GOG installer, folder), with nested media. Done
    2026-12-23; nested media are read into memory for now (fine for an installer in a
    folder, heavy for a 400 MB disc image in an installer: revisit with M3).
-2. Manifest types, `scan` and the report.
+2. Manifest types, `scan` and the report. Done 2026-12-23.
 3. `Store`: index, status, verify, import.
 4. `View`: mounts, shadowing, aliases, case-insensitive lookup.
 5. Disc images (roadmap M3) as further medium kinds; one port can adopt the whole API then,

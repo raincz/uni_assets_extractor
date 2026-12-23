@@ -80,8 +80,9 @@ disk it is made of, what an import copies), and `open_nested(path)` for an entry
 medium in turn. Lookups ignore case and slash style. The readers behind the kinds are
 private modules.
 
-Next (docs/manifest.md): the game's manifest, scanning a candidate against it, the store
-with its index, and views over a set of media.
+The game's manifest (`Manifest`: known media, sets) and `scan(path, &manifest) -> Report`
+are built; the store with its index and views over a set of media are next
+(docs/manifest.md).
 
 ## Where it comes from
 
