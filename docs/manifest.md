@@ -86,7 +86,9 @@ format loads it; `Manifest::from_toml` for TOML. In TOML:
 [[medium]]
 id = "installer-gog"
 title = "GOG offline installer"
+kind = "gog-installer"             # only a medium of this kind is matched against it
 holds = ["cd-gog"]                 # must be nested inside, checked by content
+store = { folder = "Game", file = "GOG-Game.exe" }   # where an import puts it
 
 [[medium.variant]]                 # one container that is this medium
 files = [{ path = "setup_game_1.0_(28044).exe", size = 300567928, sha256 = "…" }]
@@ -132,6 +134,21 @@ medium = "cd-gog"                  # a known medium found anywhere: nested in a 
                                    # medium (the installer's disc image) is preferred
 ```
 
+Kinds: `gog-installer`, `inno-installer`, `folder`, `disc-image`, `amiga-disk`,
+`floppy-disk`. A known medium with a kind is matched only by a medium of that kind, before
+anything else is looked at: an installer and the folder it installed hold the same files,
+and only the kind tells them apart. Leave it out only for a medium that may come as any kind.
+
+Stored names: `store.folder` names the medium's store folder (default: its id; two media
+cannot share one); `store.file` names its file, only for a medium that is a single file (an
+installer without slices, a disk image, an ISO without a cue sheet): a medium of several
+files keeps their names, as they name each other.
+
+Hashes: a description records both MD5 and SHA-256 of every file, so the same file has the
+same entry whichever medium it came from. A check passes when every hash named matches; a
+quick check of a file whose medium records an MD5 (a GOG installer) compares that record
+only, a thorough one (`Store::verify`) reads the bytes and checks every hash named.
+
 Verdicts: `"good"` (the default), `{ flawed = "…" }` (usable, tell the player),
 `{ unusable = "…" }` (known, never fills a role). A file without a `path` is found anywhere
 by size and hash. Roles can be `optional = true`. A mount names one role or one known
@@ -146,10 +163,12 @@ Nobody writes hashes by hand. Against copies in hand, with no manifest yet:
    nested in it (`--in` steps inside, `--as` forces a kind detection refuses and says why it
    does not fit).
 2. `uniextract draft <PATH>... > media.toml`: every path given and every medium nested in
-   it described (`manifest::draft`, `KnownMedium::describe_with`): the container as one
-   variant, every entry as an expected file (by the MD5 the medium records when it records
-   one, else SHA-256), `holds` from the nesting, one set `game` with an alternative per
-   path. `--files <GLOB>` keeps only matching entries (for every medium described; `*` and
+   it described (`manifest::draft`, `KnownMedium::describe_with`): its kind, the container
+   as one variant, every entry as an expected file (MD5 and SHA-256), `holds` from the
+   nesting, one set `game` with an alternative per
+   path. A container met twice (a disc image both in an installer and in the folder it
+   installed) is described once, every parent holding it; differing companion files make
+   another variant of it. `--files <GLOB>` keeps only matching entries (for every medium described; `*` and
    `?` within a folder, `**` across), `--container-only` none, `--markers` suggests up to
    three marker paths per medium (its largest entries no other drafted medium has).
 3. The draft reads at once (`uniextract view media.toml <PATH> game`): enough to explore a
@@ -185,13 +204,14 @@ that returns a verdict or nothing. Not built until a game needs it.
   fills no role) and stays in the index until the files change.
 - `store.import(&report, &chosen, replace, progress) -> Report` (built): copy the chosen
   found media in as they are (`Found::files`: the EXE, a folder's tree; later an EXE and its
-  slices, a cue sheet and its image) to `<store>/<medium id>/`, original names kept. Each is
+  slices, a cue sheet and its image) to `<store>/<medium id>/` (or the folder the manifest
+  names), original names kept unless the manifest names a single-file medium's file. Each is
   staged in `.import-<id>/`, must scan back as the same medium recognised the same way, and
   only then replaces what was under that id (`Error::Exists` unless `replace`). Byte
   progress, cancellation, a player-worded message when the disk is full. Returns the new
   status. A medium found nested inside another is stored as its outermost files under its
-  own id; a game should import the outer medium when the manifest knows it. Naming the
-  stored files (one port gives installers fixed names) waits until a game needs it.
+  own id; a game should import the outer medium when the manifest knows it. The store folder
+  and, for a single-file medium, the file name can be given in the manifest (`store`).
 - `store.view(set) -> View`, or `View::open(&manifest, &report, set)` over any scan
   (built): the chosen alternative's media, mounted as the set says, as one tree.
   `read(path)`, `extract(path, writer, progress)`, `exists`, `size`, `list()` (every path

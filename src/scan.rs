@@ -239,11 +239,10 @@ impl Hashes<'_, '_, '_> {
     }
 
     fn entry_matches(&mut self, i: usize, f: &FileCheck) -> std::result::Result<bool, String> {
-        // The medium's own MD5 answers an MD5-only check without reading the file (a
-        // thorough scan reads it anyway: the record is not the bytes).
-        if let (false, Some(want), None, Some(have)) =
-            (self.thorough, &f.md5, &f.sha256, &self.m.entries()[i].md5)
-        {
+        // The MD5 a medium records answers a check naming an MD5 without reading the file (a
+        // thorough scan reads it anyway, and checks every hash named: the record is not the
+        // bytes).
+        if let (false, Some(want), Some(have)) = (self.thorough, &f.md5, &self.m.entries()[i].md5) {
             return Ok(want.eq_ignore_ascii_case(have));
         }
         self.entry(i).map(|d| f.matches(d)).map_err(Clone::clone)
@@ -284,7 +283,15 @@ impl Scan<'_, '_, '_> {
             entries: HashMap::new(),
             container: None,
         };
-        let matched = self.manifest.media.iter().find_map(|km| {
+        // Only known media of this medium's kind are ever matched against it.
+        let kind = m.kind();
+        let media: Vec<&KnownMedium> = self
+            .manifest
+            .media
+            .iter()
+            .filter(|km| km.kind.is_none_or(|k| k == kind))
+            .collect();
+        let matched = media.iter().find_map(|&km| {
             let v = km.variants.iter().position(|v| h.variant(&v.files))?;
             Some((km, v))
         });
@@ -333,7 +340,7 @@ impl Scan<'_, '_, '_> {
             container: None,
         };
         let start = self.found.len();
-        for km in &self.manifest.media {
+        for &km in &media {
             if km.files.is_empty() && km.holds.is_empty() {
                 continue;
             }
@@ -346,7 +353,7 @@ impl Scan<'_, '_, '_> {
 
         // Nothing recognised here: what does it resemble?
         if self.found.len() == start {
-            for km in &self.manifest.media {
+            for &km in &media {
                 let marked =
                     !km.markers.is_empty() && km.markers.iter().all(|p| m.entry(p).is_some());
                 let problems: Vec<String> = km.files.iter().filter_map(|f| h.file(f)).collect();

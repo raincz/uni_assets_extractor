@@ -178,8 +178,9 @@ impl Store {
     }
 
     /// Copy media a scan found (`chosen`: indexes into `report.found`) into the store as
-    /// they are: the files on disk that hold each (`Found::files`) go to
-    /// `<store>/<medium id>/`. Each is copied into a staging folder first, scanned there and
+    /// they are: the files on disk that hold each (`Found::files`) go to the medium's store
+    /// folder (`<store>/<id>/` unless the manifest names it; a single-file medium can be given
+    /// its file name too, see [`crate::manifest::StoreAs`]). Each is copied into a staging folder first, scanned there and
     /// must read back as the same medium, recognised the same way, before it replaces what
     /// was stored under that id (refused unless `replace`). Byte progress over everything
     /// copied; cancellation leaves the store as it was. Returns the store's new status.
@@ -205,13 +206,28 @@ impl Store {
             .collect::<Result<_>>()?;
         let mut plans = Vec::new();
         for f in &picks {
-            let dest = self.dir.join(&f.id);
+            let km = self
+                .manifest
+                .medium(&f.id)
+                .ok_or_else(|| Error::Manifest(format!("no medium {:?}", f.id)))?;
+            let dest = self.dir.join(km.store_folder());
             if dest.exists() && !replace {
                 return Err(Error::Exists(f.title.clone()));
             }
             let mut copies = Vec::new();
             for p in &f.files {
                 collect(p, Path::new(""), &mut copies)?;
+            }
+            if let Some(name) = &km.store.file {
+                let single = f.files.len() == 1 && f.files[0].is_file();
+                if !single {
+                    return Err(Error::Manifest(format!(
+                        "medium {:?} is given the file name {name:?}, but {} is not a single file",
+                        f.id,
+                        f.location()
+                    )));
+                }
+                copies[0].1 = PathBuf::from(name);
             }
             plans.push((f, dest, copies));
         }
@@ -226,7 +242,8 @@ impl Store {
             total,
         };
         for (f, dest, copies) in plans {
-            let staging = self.dir.join(format!(".import-{}", f.id));
+            let leaf = dest.file_name().unwrap_or_default().to_string_lossy();
+            let staging = self.dir.join(format!(".import-{leaf}"));
             let _ = std::fs::remove_dir_all(&staging);
             let result = stage(&staging, &copies, &mut meter)
                 .and_then(|()| self.reads_back(f, &staging))

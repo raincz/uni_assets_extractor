@@ -30,6 +30,10 @@ pub struct Manifest {
 pub struct KnownMedium {
     pub id: String,
     pub title: String,
+    /// What kind of medium it must be: only a medium of this kind is ever matched against it
+    /// (an installer and the folder it installs hold the same files; this tells them apart).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<crate::Kind>,
     #[serde(default, skip_serializing_if = "Verdict::is_good")]
     pub verdict: Verdict,
     #[serde(default, rename = "variant", skip_serializing_if = "Vec::is_empty")]
@@ -42,6 +46,37 @@ pub struct KnownMedium {
     /// Paths only this product has: enough to say it resembles this medium.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<String>,
+    /// How an import names it in the store (default: the folder `<id>`, original file
+    /// names).
+    #[serde(default, skip_serializing_if = "StoreAs::is_default")]
+    pub store: StoreAs,
+}
+
+/// How an import names a medium in the store.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoreAs {
+    /// The store folder it goes in (default: its id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// Its file name, for a medium that is a single file (an installer without slices, a disk
+    /// image, an ISO without a cue sheet). A medium of several files keeps their names, as
+    /// they name each other (a cue sheet its image, an installer its slices).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+}
+
+impl StoreAs {
+    pub fn is_default(&self) -> bool {
+        *self == StoreAs::default()
+    }
+}
+
+impl KnownMedium {
+    /// The store folder an import puts it in.
+    pub fn store_folder(&self) -> &str {
+        self.store.folder.as_deref().unwrap_or(&self.id)
+    }
 }
 
 /// One container that is this medium: every file of it (an EXE and its slices; one image).
@@ -183,9 +218,10 @@ pub struct DescribeOptions {
 
 impl KnownMedium {
     /// Describe a medium the game's maintainer has in hand: one variant (its container's
-    /// files, when it has a container) and every entry as an expected file. Entries are
-    /// checked by the MD5 the medium records when it records one (no reading needed to
-    /// check them later), else by SHA-256. Trim what the game doesn't need before use.
+    /// files, when it has a container) and every entry as an expected file, each with both
+    /// its MD5 and its SHA-256 (so the same file has the same entry whichever medium it came
+    /// from; a quick check uses the MD5 a medium records without reading). Its kind is set.
+    /// Trim what the game doesn't need before use.
     pub fn describe(id: &str, m: &crate::Medium) -> Result<KnownMedium> {
         KnownMedium::describe_with(id, m, &DescribeOptions::default())
     }
@@ -210,11 +246,12 @@ impl KnownMedium {
                     let label = std::path::Path::new(name)
                         .file_name()
                         .map_or(name.clone(), |n| n.to_string_lossy().into_owned());
+                    let d = p.digest(&mut meter)?;
                     Ok(FileCheck {
                         path: Some(label),
                         size: *size,
-                        md5: None,
-                        sha256: Some(p.digest(&mut meter)?.sha256),
+                        md5: Some(d.md5),
+                        sha256: Some(d.sha256),
                     })
                 })
                 .collect::<Result<_>>()?;
@@ -230,26 +267,25 @@ impl KnownMedium {
                     && (opts.files.is_empty() || opts.files.iter().any(|g| glob(g, &e.path)))
             })
             .map(|(i, e)| {
-                let (md5, sha256) = match &e.md5 {
-                    Some(md5) => (Some(md5.clone()), None),
-                    None => (None, Some(m.digest(i, &mut meter)?.sha256)),
-                };
+                let d = m.digest(i, &mut meter)?;
                 Ok(FileCheck {
                     path: Some(e.path.clone()),
                     size: e.size,
-                    md5,
-                    sha256,
+                    md5: Some(d.md5),
+                    sha256: Some(d.sha256),
                 })
             })
             .collect::<Result<_>>()?;
         Ok(KnownMedium {
             id: id.to_owned(),
             title: short_name(m.name()).to_owned(),
+            kind: Some(m.kind()),
             verdict: Verdict::Good,
             variants,
             files,
             holds: Vec::new(),
             markers: Vec::new(),
+            store: StoreAs::default(),
         })
     }
 }
@@ -381,6 +417,22 @@ impl Drafting<'_> {
         let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
         let id = self.unique_id(stem);
         let km = KnownMedium::describe_with(&id, m, &self.opts.describe)?;
+        // The same container met again (a disc image both in an installer and in the folder it
+        // installed): one medium, with another variant if its companion files differ.
+        if let Some(existing) = self.same_container(&km) {
+            let theirs = &mut self.media[existing];
+            let key = |v: &Variant| {
+                let mut f: Vec<(u64, Option<String>)> =
+                    v.files.iter().map(|f| (f.size, f.sha256.clone())).collect();
+                f.sort();
+                f
+            };
+            let ours = &km.variants[0];
+            if !theirs.variants.iter().any(|v| key(v) == key(ours)) {
+                theirs.variants.push(ours.clone());
+            }
+            return Ok(theirs.id.clone());
+        }
         let k = self.media.len();
         self.media.push(km);
         self.paths.push(
@@ -402,6 +454,28 @@ impl Drafting<'_> {
             }
         }
         Ok(id)
+    }
+
+    /// The drafted medium of the same kind whose main file (its largest) is this one's.
+    fn same_container(&self, km: &KnownMedium) -> Option<usize> {
+        let main = |m: &KnownMedium| {
+            m.variants
+                .first()?
+                .files
+                .iter()
+                .max_by_key(|f| f.size)
+                .map(|f| (f.size, f.sha256.clone()))
+        };
+        let ours = main(km)?;
+        self.media.iter().position(|m| {
+            m.kind == km.kind
+                && m.variants.iter().any(|v| {
+                    v.files
+                        .iter()
+                        .max_by_key(|f| f.size)
+                        .is_some_and(|f| (f.size, f.sha256.clone()) == ours)
+                })
+        })
     }
 
     /// An id from a file's stem: lowercase letters, digits and dashes, unique in the draft.
@@ -481,6 +555,33 @@ impl Manifest {
             }
             if m.variants.iter().any(|v| v.files.is_empty()) {
                 return bad(format!("medium {:?} has a variant with no files", m.id));
+            }
+            let plain = |n: &str| {
+                !n.is_empty() && !n.starts_with('.') && !n.contains(['/', '\\', ':']) && n != ".."
+            };
+            if m.store.folder.as_deref().is_some_and(|f| !plain(f))
+                || m.store.file.as_deref().is_some_and(|f| !plain(f))
+            {
+                return bad(format!(
+                    "medium {:?}: a store name must be a plain name, not a path or a dot-file",
+                    m.id
+                ));
+            }
+            if m.store.file.is_some() && m.variants.iter().any(|v| v.files.len() > 1) {
+                return bad(format!(
+                    "medium {:?}: only a medium that is a single file can be given a file name",
+                    m.id
+                ));
+            }
+        }
+        let mut folders = HashSet::new();
+        for m in &self.media {
+            if !folders.insert(m.store_folder().to_ascii_lowercase()) {
+                return bad(format!(
+                    "medium {:?}: another medium is stored in the folder {:?} too",
+                    m.id,
+                    m.store_folder()
+                ));
             }
         }
         let mut sets = HashSet::new();
