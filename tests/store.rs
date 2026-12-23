@@ -198,7 +198,11 @@ fn real_installer_import_and_verify() {
     let checked = store.verify(&mut seen).unwrap();
     assert_eq!(checked.found[0].by, MatchedBy::Content);
     assert!(checked.found[0].problems.is_empty());
-    let unpacked: u64 = content_only.media[0].files.iter().map(|f| f.size).sum();
+    let unpacked: u64 = content_only.media[0]
+        .files
+        .iter()
+        .filter_map(|f| f.size)
+        .sum();
     assert!(
         seen.0 >= unpacked,
         "every file read: {} of {unpacked}",

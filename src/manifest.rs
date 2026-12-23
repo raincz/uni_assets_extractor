@@ -92,15 +92,27 @@ pub struct Variant {
     pub note: Option<String>,
 }
 
-/// One file: its size and at least one hash. In `files`, `path` is where it is inside the
-/// medium (case and slash style ignored); without a path, any entry of that size and hash
-/// will do.
+/// One hash check: what it covers, optionally which bytes of it, and at least one hash.
+///
+/// What it covers, one of: an entry by `path` (case and slash style ignored); any entry of
+/// `size` bytes (no path); a disc's `track` (its raw sectors: for audio, the PCM); a disk's
+/// raw `image` (an Amiga or floppy disk with no file system the crate reads). `range`
+/// (offset, length) hashes only those bytes of it: the parts a game uses, where the rest may
+/// differ between good copies. `size`, when given, is the size of the whole thing covered.
+/// In a container variant, `path` is a label and `size` is required.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileCheck {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub image: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<[u64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub md5: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -108,6 +120,21 @@ pub struct FileCheck {
 }
 
 impl FileCheck {
+    /// What it covers, for messages: `DATA/X.DAT`, `track 3`, `the disk image`, with the
+    /// range when there is one.
+    pub fn label(&self) -> String {
+        let what = match (&self.path, self.track, self.image) {
+            (_, Some(n), _) => format!("track {n}"),
+            (_, _, true) => "the disk image".into(),
+            (Some(p), ..) => p.clone(),
+            (None, ..) => format!("a file of {} bytes", self.size.unwrap_or(0)),
+        };
+        match self.range {
+            Some([off, len]) => format!("bytes {off}..{} of {what}", off + len),
+            None => what,
+        }
+    }
+
     /// Whether `d` agrees with every hash this names.
     pub fn matches(&self, d: &crate::Digests) -> bool {
         self.md5
@@ -249,9 +276,10 @@ impl KnownMedium {
                     let d = p.digest(&mut meter)?;
                     Ok(FileCheck {
                         path: Some(label),
-                        size: *size,
+                        size: Some(*size),
                         md5: Some(d.md5),
                         sha256: Some(d.sha256),
+                        ..Default::default()
                     })
                 })
                 .collect::<Result<_>>()?;
@@ -270,12 +298,41 @@ impl KnownMedium {
                 let d = m.digest(i, &mut meter)?;
                 Ok(FileCheck {
                     path: Some(e.path.clone()),
-                    size: e.size,
+                    size: Some(e.size),
                     md5: Some(d.md5),
                     sha256: Some(d.sha256),
+                    ..Default::default()
                 })
             })
-            .collect::<Result<_>>()?;
+            .collect::<Result<Vec<_>>>()?;
+        let mut files = files;
+        if !skip_files {
+            // A disc's audio tracks (its data track is covered by its files, and its raw bytes
+            // differ between a raw and a cooked dump of the same disc).
+            for t in m.tracks().iter().filter(|t| t.audio) {
+                let d = m.digest_part(crate::medium::Part::Track(t.number), None, &mut meter)?;
+                files.push(FileCheck {
+                    track: Some(t.number),
+                    size: Some(t.sectors * 2352),
+                    md5: Some(d.md5),
+                    sha256: Some(d.sha256),
+                    ..Default::default()
+                });
+            }
+            // A disk in a format the crate does not read: its raw image.
+            if m.entries().is_empty()
+                && let Some(img) = m.disk_image()
+            {
+                let d = m.digest_part(crate::medium::Part::Image, None, &mut meter)?;
+                files.push(FileCheck {
+                    image: true,
+                    size: Some(img.len() as u64),
+                    md5: Some(d.md5),
+                    sha256: Some(d.sha256),
+                    ..Default::default()
+                });
+            }
+        }
         Ok(KnownMedium {
             id: id.to_owned(),
             title: short_name(m.name()).to_owned(),
@@ -422,8 +479,11 @@ impl Drafting<'_> {
         if let Some(existing) = self.same_container(&km) {
             let theirs = &mut self.media[existing];
             let key = |v: &Variant| {
-                let mut f: Vec<(u64, Option<String>)> =
-                    v.files.iter().map(|f| (f.size, f.sha256.clone())).collect();
+                let mut f: Vec<(u64, Option<String>)> = v
+                    .files
+                    .iter()
+                    .map(|f| (f.size.unwrap_or(0), f.sha256.clone()))
+                    .collect();
                 f.sort();
                 f
             };
@@ -546,12 +606,11 @@ impl Manifest {
                     return bad(format!("medium {:?} holds unknown medium {h:?}", m.id));
                 }
             }
-            let checks = m
-                .files
-                .iter()
-                .chain(m.variants.iter().flat_map(|v| &v.files));
-            for f in checks {
+            for f in &m.files {
                 check_file(&m.id, f)?;
+            }
+            for f in m.variants.iter().flat_map(|v| &v.files) {
+                check_variant_file(&m.id, f)?;
             }
             if m.variants.iter().any(|v| v.files.is_empty()) {
                 return bad(format!("medium {:?} has a variant with no files", m.id));
@@ -622,8 +681,36 @@ impl Manifest {
     }
 }
 
+fn check_variant_file(id: &str, f: &FileCheck) -> Result<()> {
+    if f.size.is_none() || f.track.is_some() || f.image || f.range.is_some() {
+        return Err(Error::Manifest(format!(
+            "medium {id:?}: a container variant's files name a size, and no track, image or range"
+        )));
+    }
+    check_file(id, f)
+}
+
 fn check_file(id: &str, f: &FileCheck) -> Result<()> {
-    let label = f.path.as_deref().unwrap_or("(any path)");
+    let label = f.label();
+    let targets = [f.path.is_some(), f.track.is_some(), f.image]
+        .iter()
+        .filter(|&&t| t)
+        .count();
+    if targets > 1 {
+        return Err(Error::Manifest(format!(
+            "medium {id:?}: {label} names more than one of a path, a track and the image"
+        )));
+    }
+    if targets == 0 && f.size.is_none() {
+        return Err(Error::Manifest(format!(
+            "medium {id:?}: a file check with no path needs a size"
+        )));
+    }
+    if f.range.is_some_and(|[_, len]| len == 0) {
+        return Err(Error::Manifest(format!(
+            "medium {id:?}: {label} is an empty range"
+        )));
+    }
     let hex = |h: &Option<String>, len: usize| {
         h.as_ref()
             .is_none_or(|h| h.len() == len && h.bytes().all(|b| b.is_ascii_hexdigit()))

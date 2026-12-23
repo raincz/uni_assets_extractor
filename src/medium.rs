@@ -589,6 +589,49 @@ impl Medium {
         Ok(h.finish())
     }
 
+    /// The hashes of one part of the medium (an entry, a track, the raw disk image), whole or
+    /// only the bytes of `range` (offset, length). A range stops reading once it is hashed
+    /// (so the medium's own checks of the rest do not run).
+    pub(crate) fn digest_part(
+        &self,
+        part: Part,
+        range: Option<[u64; 2]>,
+        meter: &mut Meter,
+    ) -> Result<Digests> {
+        let (skip, take) = match range {
+            Some([off, len]) => (off, len),
+            None => (0, u64::MAX),
+        };
+        let mut w = Window {
+            skip,
+            take,
+            hasher: Hasher::default(),
+        };
+        let total = meter.total;
+        let result = match part {
+            Part::Image => {
+                let img = self
+                    .disk_image()
+                    .ok_or_else(|| Error::NotFound("a raw disk image".into()))?;
+                w.write_all(img).map_err(Error::Io)
+            }
+            Part::Entry(i) => self.unpack(i, &mut w, meter.progress, &mut meter.done, total),
+            Part::Track(n) => self.extract_track(n, &mut w, meter.progress).map(|_| ()),
+        };
+        match result {
+            Ok(()) => {}
+            Err(_) if w.full() => {}
+            Err(e) => return Err(e),
+        }
+        if range.is_some() && !w.full() {
+            return Err(Error::Damaged(format!(
+                "it is shorter than the range ({} bytes)",
+                w.skip_left_total(skip)
+            )));
+        }
+        Ok(w.hasher.finish())
+    }
+
     /// The first `n` bytes of entry `i` (no checks: for telling what it is).
     pub(crate) fn head(&self, i: usize, n: usize) -> Result<Vec<u8>> {
         struct Head(Vec<u8>, usize);
@@ -659,6 +702,52 @@ pub(crate) struct Meter<'p> {
 impl Meter<'_> {
     pub fn cancelled(&self) -> bool {
         self.progress.cancelled()
+    }
+}
+
+/// A part of a medium a hash can cover.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Part {
+    Entry(usize),
+    Track(u32),
+    Image,
+}
+
+/// A writer hashing only the bytes from `skip` on, `take` of them, then refusing more (which
+/// stops the read early).
+struct Window {
+    skip: u64,
+    take: u64,
+    hasher: Hasher,
+}
+
+impl Window {
+    fn full(&self) -> bool {
+        self.take == 0
+    }
+
+    /// How many bytes it saw in all (for a message about a short part).
+    fn skip_left_total(&self, skip: u64) -> u64 {
+        skip - self.skip + self.hasher.len
+    }
+}
+
+impl Write for Window {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.take == 0 {
+            return Err(std::io::Error::other("range done"));
+        }
+        let mut b = buf;
+        let s = (self.skip.min(b.len() as u64)) as usize;
+        self.skip -= s as u64;
+        b = &b[s..];
+        let t = (self.take.min(b.len() as u64)) as usize;
+        self.hasher.write_all(&b[..t])?;
+        self.take -= t as u64;
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 

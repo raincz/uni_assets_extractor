@@ -6,7 +6,7 @@
 //! then filled from what was recognised.
 
 use crate::manifest::{FileCheck, KnownMedium, Manifest, Verdict};
-use crate::medium::{Meter, Sniff};
+use crate::medium::{Meter, Part, Sniff};
 use crate::{Digests, Error, Kind, Medium, Quiet, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -195,7 +195,7 @@ impl Hashes<'_, '_, '_> {
         if pieces.is_empty()
             || !files
                 .iter()
-                .all(|f| pieces.iter().any(|(_, size, _)| *size == f.size))
+                .all(|f| pieces.iter().any(|(_, size, _)| Some(*size) == f.size))
         {
             return false;
         }
@@ -209,36 +209,73 @@ impl Hashes<'_, '_, '_> {
         files.iter().all(|f| {
             digests
                 .iter()
-                .any(|(size, d)| *size == f.size && d.as_ref().is_ok_and(|d| f.matches(d)))
+                .any(|(size, d)| Some(*size) == f.size && d.as_ref().is_ok_and(|d| f.matches(d)))
         })
     }
 
-    /// Check one expected file: None when it matches, else what is wrong.
+    /// Check one expected file, track or image part: None when it matches, else what is
+    /// wrong.
     fn file(&mut self, f: &FileCheck) -> Option<String> {
+        let label = f.label();
+        if let Some(n) = f.track {
+            let Some(t) = self.m.tracks().iter().find(|t| t.number == n) else {
+                return Some(format!("no track {n}"));
+            };
+            if f.size.is_some_and(|s| s != t.sectors * 2352) {
+                return Some(format!("track {n} has the wrong length"));
+            }
+            return self.part(Part::Track(n), f, &label);
+        }
+        if f.image {
+            let Some(img) = self.m.disk_image() else {
+                return Some("no raw disk image".into());
+            };
+            if f.size.is_some_and(|s| s != img.len() as u64) {
+                return Some("the disk image has the wrong size".into());
+            }
+            return self.part(Part::Image, f, &label);
+        }
         let entries = self.m.entries();
         let Some(path) = &f.path else {
+            let size = f.size.unwrap_or(u64::MAX);
             let candidates: Vec<usize> = (0..entries.len())
-                .filter(|&i| entries[i].size == f.size)
+                .filter(|&i| entries[i].size == size)
                 .collect();
             let hit = candidates
                 .into_iter()
                 .any(|i| self.entry_matches(i, f) == Ok(true));
-            return (!hit).then(|| format!("no file of {} bytes with the expected hash", f.size));
+            return (!hit).then(|| format!("no file of {size} bytes with the expected hash"));
         };
         let Some(i) = self.m.index(path) else {
             return Some(format!("no {path}"));
         };
-        if entries[i].size != f.size {
+        if f.size.is_some_and(|s| s != entries[i].size) {
             return Some(format!("{path} has the wrong size"));
         }
         match self.entry_matches(i, f) {
             Ok(true) => None,
-            Ok(false) => Some(format!("{path} differs from the known copy")),
-            Err(e) => Some(e),
+            Ok(false) => Some(format!("{label} differs from the known copy")),
+            Err(e) => Some(format!("{label}: {e}")),
+        }
+    }
+
+    /// A part (a track, the image) hashed whole or over its range.
+    fn part(&mut self, part: Part, f: &FileCheck, label: &str) -> Option<String> {
+        match self.m.digest_part(part, f.range, self.meter) {
+            Ok(d) if f.matches(&d) => None,
+            Ok(_) => Some(format!("{label} differs from the known copy")),
+            Err(e) => Some(format!("{label}: {e}")),
         }
     }
 
     fn entry_matches(&mut self, i: usize, f: &FileCheck) -> std::result::Result<bool, String> {
+        if f.range.is_some() {
+            return self
+                .m
+                .digest_part(Part::Entry(i), f.range, self.meter)
+                .map(|d| f.matches(&d))
+                .map_err(|e| e.to_string());
+        }
         // The MD5 a medium records answers a check naming an MD5 without reading the file (a
         // thorough scan reads it anyway, and checks every hash named: the record is not the
         // bytes).

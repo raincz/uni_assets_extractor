@@ -35,9 +35,8 @@
   GOG installer holding the raw image, and a disc made in the test (multi-`FILE` sheet,
   stored pregap, damaged sector, missing image).
 - Not yet, until a game needs it: Joliet and Rock Ridge names, multi-session discs, Mode 2
-  Form 2 files, `WAVE`/`MOTOROLA` files in cue sheets, the manifest hashing a track (or a
-  range of one: one port recognises a damaged rip by the head of an audio track; a
-  container variant covers the known rips meanwhile).
+  Form 2 files, `WAVE`/`MOTOROLA` files in cue sheets. (Hashing a track, or a range of
+  one, is in the manifest since: see docs/manifest.md, "Partial content".)
 
 ## Open problems
 - **Nested media are held in memory.** A medium inside another (a disc image in an

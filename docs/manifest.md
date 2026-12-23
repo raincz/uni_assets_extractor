@@ -111,8 +111,12 @@ files = [                          # what must be inside, by path (case ignored)
 [[medium]]
 id = "cd-retail"
 title = "Retail CD dump"
+kind = "disc-image"
 verdict = { flawed = "the first seconds of the audio tracks are damaged" }
-files = [{ path = "LEVELS/LEVELS.DAT", size = 123456, sha256 = "…" }]
+files = [
+  { path = "LEVELS/LEVELS.DAT", size = 123456, sha256 = "…" },
+  { track = 3, range = [0, 150528], sha256 = "…" },   # the first 64 sectors of track 3
+]
 markers = ["LEVELS/LEVELS.DAT", "DATA/PAL0-0.DAT"]
 
 [[set]]
@@ -144,6 +148,16 @@ cannot share one); `store.file` names its file, only for a medium that is a sing
 installer without slices, a disk image, an ISO without a cue sheet): a medium of several
 files keeps their names, as they name each other.
 
+Partial content: a check covers one thing, and optionally only some bytes of it. The thing
+is an entry by `path`, any entry of a `size` (no path), a disc's `track` (its raw sectors:
+for audio, the PCM) or a disk's raw `image` (an Amiga or floppy disk with no file system the
+crate reads). `range = [offset, length]` hashes only those bytes, for the parts a game uses
+where the rest may differ between good copies: the unused tail of fixed-size slots, a
+damaged stretch of one rip, the blocks a game's own loader reads. Still hashes, never
+similarity: a copy is recognised when every check passes. A known medium can be described by
+parts alone. A check names at most one of a path, a track and the image; a container
+variant's files name a size and no track, image or range.
+
 Hashes: a description records both MD5 and SHA-256 of every file, so the same file has the
 same entry whichever medium it came from. A check passes when every hash named matches; a
 quick check of a file whose medium records an MD5 (a GOG installer) compares that record
@@ -164,8 +178,10 @@ Nobody writes hashes by hand. Against copies in hand, with no manifest yet:
    does not fit).
 2. `uniextract draft <PATH>... > media.toml`: every path given and every medium nested in
    it described (`manifest::draft`, `KnownMedium::describe_with`): its kind, the container
-   as one variant, every entry as an expected file (MD5 and SHA-256), `holds` from the
-   nesting, one set `game` with an alternative per
+   as one variant, every entry as an expected file (MD5 and SHA-256), a disc's audio tracks
+   (not its data track: its raw bytes differ between a raw and a cooked dump of the same
+   disc, which the file checks already recognise), a disk's raw image when it has no file
+   system the crate reads, `holds` from the nesting, one set `game` with an alternative per
    path. A container met twice (a disc image both in an installer and in the folder it
    installed) is described once, every parent holding it; differing companion files make
    another variant of it. `--files <GLOB>` keeps only matching entries (for every medium described; `*` and
@@ -174,7 +190,8 @@ Nobody writes hashes by hand. Against copies in hand, with no manifest yet:
 3. The draft reads at once (`uniextract view media.toml <PATH> game`): enough to explore a
    copy's data from a local, uncommitted manifest.
 4. For the game's real manifest: merge copies of one disc into one medium with several
-   variants, trim the expected files to what the game reads, write verdicts and notes, name
+   variants, trim the expected files to what the game reads (narrowing checks to the
+   ranges it reads where good copies differ elsewhere), write verdicts and notes, name
    the roles, add mounts.
 
 Not every check fits in data (one port's content id skips the unused tail of packed
