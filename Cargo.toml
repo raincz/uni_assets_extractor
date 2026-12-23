@@ -2,7 +2,7 @@
 name = "uni_assets_extractor"
 version = "0.1.0"
 edition = "2024"
-description = "Read the files out of retail game media: GOG installers straight from the EXE, disc images, and (later) Amiga and Atari ST disks"
+description = "Read the files out of retail game media as bought: GOG installers straight from the EXE, disc images, Amiga and floppy disks, packed files; identified by the game's own manifest of known media"
 license = "GPL-3.0-or-later"
 publish = false
 

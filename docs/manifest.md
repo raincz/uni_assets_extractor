@@ -248,5 +248,5 @@ the game asks for another; combining pieces from several copies stays the game's
 3. `Store`: index, status, verify, import. Done 2026-12-23.
 4. `View`: mounts, shadowing, aliases, case-insensitive lookup. Done 2026-12-23.
 5. Disc images (roadmap M3) as further medium kinds. Done 2026-12-23: one port can adopt the
-   whole API now, as both its games run from CD images. ADF and Atari ST (M5) for the other
-   port.
+   whole API now, as both its games run from CD images. Amiga and floppy disks (M5) for the
+   other port: done 2026-12-23.

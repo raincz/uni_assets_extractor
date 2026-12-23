@@ -1,6 +1,7 @@
 //! `uniextract`: look into retail media, write manifests for them, and check and read a
 //! game's data with one.
 //!
+//! ```text
 //! Exploring (no manifest needed):
 //!   uniextract info <MEDIUM>          what it is: kind, details, its files and their hashes,
 //!                                     tracks, entries, the media nested in it
@@ -23,12 +24,13 @@
 //!   uniextract status|verify <MANIFEST.toml> <STORE>
 //!   uniextract import <MANIFEST.toml> <STORE> <PATH> [--replace]
 //!   uniextract view <MANIFEST.toml> <PATH> <SET> [<FILE>]
+//! ```
 //!
 //! MEDIUM: a GOG or other Inno installer, a disc image (any of its parts: the image, a `.cue`,
 //! `.ins` or `.ccd`), an Amiga disk (ADF), a floppy disk (`.st`, `.msa`, PC `.img`), or a
-//! folder; then `--in <ENTRY>` opens an entry of it as a medium in
-//! turn (repeatable), and `--as <KIND>` opens the last one as that kind, skipping detection
-//! (installer, disc, folder): for what detection refuses, and to hear why.
+//! folder; then `--in <ENTRY>` opens an entry of it as a medium in turn (repeatable), and
+//! `--as <KIND>` opens the last one as that kind, skipping detection (installer, disc, amiga,
+//! floppy, folder): for what detection refuses, and to hear why.
 
 use std::path::Path;
 use std::process::ExitCode;

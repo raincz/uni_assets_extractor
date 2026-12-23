@@ -3,12 +3,15 @@
 //! A game port hands it what the player has (a GOG offline installer, a disc image, a disk
 //! image, an installed folder) and gets the files back by their names inside it. What the
 //! files *mean* is the game's business; which release a medium is, the game declares in a
-//! manifest (docs/manifest.md, planned).
+//! [`Manifest`] of its known media (docs/manifest.md): [`scan`] checks a candidate against it,
+//! the [`Store`] keeps the media as bought and checks them, a [`View`] reads a set's files as
+//! one tree.
 //!
-//! Every medium is a [`Medium`], opened by content with [`Medium::open`]. Read today: GOG
-//! offline installers straight from the EXE, plain Inno installers, folders. Planned
-//! (docs/roadmap.md): external `setup-N.bin` slices, disc images (CloneCD, CUE/BIN, ISO 9660,
-//! Red Book audio), Amiga ADF and Atari ST disks with their common packers.
+//! Every medium is a [`Medium`], opened by content with [`Medium::open`]: GOG and other Inno
+//! installers straight from the EXE, disc images (cue/bin, CloneCD, ISO; the ISO 9660 files
+//! and the tracks), Amiga disks (ADF, AmigaDOS), floppy disks (Atari ST `.st`/`.msa`, PC;
+//! FAT), folders, and the media nested in them. Packed files: [`pack`]. Not yet
+//! (docs/roadmap.md): external `setup-N.bin` slices.
 
 mod amiga;
 mod disc;

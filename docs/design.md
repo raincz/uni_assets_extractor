@@ -77,16 +77,16 @@ it for everything, not before.
 ## The shape of the API
 
 Today: `Medium::open(path)` takes a file or a folder and tells by content what it is (a GOG
-installer, another Inno installer, a disc image by any of its parts, a folder). Every medium
-answers the same calls: `kind()`,
-`entries()` (path, size, the MD5 the medium records if any), `entry(path)`, `read(path)`,
+installer, another Inno installer, a disc image by any of its parts, an Amiga disk, a floppy
+disk, a folder). Every medium answers the same calls: `kind()`, `entries()` (path, size, the MD5 the medium records if any), `entry(path)`, `read(path)`,
 `extract(path, writer, progress)`, `extract_all(dir, keep, progress)`, `files()` (the files on
 disk it is made of, what an import copies), and `open_nested(path)` for an entry that is a
-medium in turn; a disc image adds `tracks()` and `read_track`/`extract_track`. For
+medium in turn; a disc image adds `tracks()` and `read_track`/`extract_track`, an Amiga or
+floppy disk `disk_image()` (the raw image, for a game's own disk format). Packed files:
+`pack::unpack` (RNC, Pack-Ice) and `pack::unpack_as` (also ByteKiller). For
 exploring: `open_as(path, kind)` (detection skipped), `nested()` (the media inside, as a scan
 opens them), `details()` (layout, sector format, Inno version and the like) and
-`container_hashes()`. Lookups
-ignore case and slash style. The readers behind the kinds are
+`container_hashes()`. Lookups ignore case and slash style. The readers behind the kinds are
 private modules.
 
 Over the media: the game's `Manifest` (known media, sets), `scan(path, &manifest) ->
@@ -98,5 +98,8 @@ are built (docs/manifest.md).
 ## Where it comes from
 
 The GOG reader merges two working ports' readers, which had converged on the same code;
-one added streaming, progress, cancellation and the product id. Their disc-image, ISO 9660,
-Red Book, ADF, Atari ST and packer code is the material for the later milestones.
+one added streaming, progress, cancellation and the product id. The disc images, ISO 9660
+and Red Book track ranges come from both ports' readers; the packers from each port (RNC from
+one, Pack-Ice and ByteKiller from the other). The AmigaDOS and FAT readers are this crate's
+own: neither port needed them (their disks use their own formats), the explorer and future
+games do.

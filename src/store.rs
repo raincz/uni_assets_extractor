@@ -257,7 +257,7 @@ impl Store {
     }
 
     /// The files of set `set` as one tree, from what the store holds now (see
-    /// [`View::open`]). Fails when the store does not satisfy the set.
+    /// [`crate::View::open`]). Fails when the store does not satisfy the set.
     pub fn view(&mut self, set: &str) -> Result<crate::View> {
         let report = self.status()?;
         crate::View::open(&self.manifest, &report, set)

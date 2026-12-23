@@ -50,8 +50,7 @@
 - `Medium::open(path)` over every kind, nested media, and over them the game's manifest,
   `scan`, the `Store` (status from an index, verify, import) and the `View`: the four-step
   build order in docs/manifest.md. What is left of it rides with other milestones: the EXE
-  finding its `.bin` slices (M2), ADF and Atari ST kinds (M5), and whatever the two ports
-  ask for as they adopt it.
+  finding its `.bin` slices (M2), and whatever the two ports ask for as they adopt it.
 
 ## M5: Amiga and Atari ST, packers (done 2026-12-23)
 - Amiga disks (ADF, double and high density): AmigaDOS OFS and FFS files, every header and

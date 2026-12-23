@@ -15,7 +15,8 @@ it what the player owns and gets back the files by name:
 - **Packed files**: RNC ProPack, Pack-Ice, ByteKiller (`pack`).
 
 What the files mean is the game's business. Telling which game or release a medium is
-belongs to the game too, through hashes it supplies (planned).
+belongs to the game too: it supplies a manifest of its known media, by hashes, and the
+crate checks candidates and the stored media against it.
 
 ## Status
 
