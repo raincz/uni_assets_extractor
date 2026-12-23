@@ -87,3 +87,227 @@ pub fn made_disc(dir: &Path) {
     )
     .unwrap();
 }
+
+// ---- Amiga disks ----
+
+fn put32(b: &mut [u8], off: usize, v: u32) {
+    b[off..off + 4].copy_from_slice(&v.to_be_bytes());
+}
+
+/// Set a block's checksum (at 20) so its longwords sum to zero.
+fn amiga_sum(b: &mut [u8]) {
+    put32(b, 20, 0);
+    let s = b
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .fold(0u32, |s, c| s.wrapping_add(u32::from_be_bytes(*c)));
+    put32(b, 20, s.wrapping_neg());
+}
+
+fn amiga_name(b: &mut [u8], name: &str) {
+    b[432] = name.len() as u8;
+    b[433..433 + name.len()].copy_from_slice(name.as_bytes());
+}
+
+/// A double-density AmigaDOS disk (FFS or OFS) holding `files` (`DIR/NAME` makes one folder
+/// level), every checksum right.
+pub fn adf(ffs: bool, files: &[(&str, &[u8])]) -> Vec<u8> {
+    const B: usize = 512;
+    let mut img = vec![0u8; 1760 * B];
+    img[..4].copy_from_slice(if ffs { b"DOS\x01" } else { b"DOS\x00" });
+    let mut next = 882u32;
+    let mut alloc = || {
+        next += 1;
+        next - 1
+    };
+    let root = 880u32;
+    // Header blocks are built in memory and written at the end.
+    // (block, bytes, a header or list block to checksum at the end)
+    let mut blocks: Vec<(u32, Vec<u8>, bool)> = Vec::new();
+    let header = |key: u32, sec: i32, name: &str, parent: u32| {
+        let mut b = vec![0u8; B];
+        put32(&mut b, 0, 2);
+        put32(&mut b, 4, key);
+        put32(&mut b, B - 4, sec as u32);
+        put32(&mut b, B - 12, parent);
+        amiga_name(&mut b, name);
+        b
+    };
+    let mut root_b = header(root, 1, "TESTDISK", 0);
+    put32(&mut root_b, 4, 0);
+    put32(&mut root_b, 12, 72);
+    let mut dirs: Vec<(String, u32, Vec<u8>)> = Vec::new();
+    let mut slot_of: std::collections::HashMap<u32, usize> = Default::default();
+    let mut link = |table: &mut Vec<u8>, owner: u32, key: u32| {
+        let slot = slot_of.entry(owner).or_insert(0);
+        put32(table, 24 + 4 * *slot, key);
+        *slot += 1;
+    };
+    for (path, data) in files {
+        let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let parent = if dir.is_empty() {
+            root
+        } else if let Some(d) = dirs.iter().find(|d| d.0 == dir) {
+            d.1
+        } else {
+            let key = alloc();
+            let b = header(key, 2, dir, root);
+            link(&mut root_b, root, key);
+            dirs.push((dir.to_owned(), key, b));
+            key
+        };
+        let key = alloc();
+        let mut fh = header(key, -3, name, parent);
+        put32(&mut fh, B - 188, data.len() as u32);
+        let per = if ffs { B } else { B - 24 };
+        let chunks: Vec<&[u8]> = data.chunks(per).collect();
+        let keys: Vec<u32> = chunks.iter().map(|_| alloc()).collect();
+        for (seq, (c, &k)) in chunks.iter().zip(&keys).enumerate() {
+            let mut d = vec![0u8; B];
+            if ffs {
+                d[..c.len()].copy_from_slice(c);
+            } else {
+                put32(&mut d, 0, 8);
+                put32(&mut d, 4, key);
+                put32(&mut d, 8, seq as u32 + 1);
+                put32(&mut d, 12, c.len() as u32);
+                put32(&mut d, 16, keys.get(seq + 1).copied().unwrap_or(0));
+                d[24..24 + c.len()].copy_from_slice(c);
+                amiga_sum(&mut d);
+            }
+            blocks.push((k, d, false));
+        }
+        // The header's table, then extension blocks, 72 keys each, from the end backwards.
+        let mut tables: Vec<Vec<u8>> = Vec::new();
+        for (t, group) in keys.chunks(72).enumerate() {
+            let mut b = if t == 0 {
+                std::mem::take(&mut fh)
+            } else {
+                let mut e = vec![0u8; B];
+                put32(&mut e, 0, 16);
+                put32(&mut e, B - 4, (-3i32) as u32);
+                put32(&mut e, B - 12, key);
+                e
+            };
+            put32(&mut b, 8, group.len() as u32);
+            for (i, &k) in group.iter().enumerate() {
+                put32(&mut b, 24 + 4 * (71 - i), k);
+            }
+            tables.push(b);
+        }
+        if tables.is_empty() {
+            tables.push(fh);
+        }
+        put32(&mut tables[0], 16, keys.first().copied().unwrap_or(0));
+        let ext_keys: Vec<u32> = (1..tables.len()).map(|_| alloc()).collect();
+        for (t, b) in tables.iter_mut().enumerate() {
+            put32(b, B - 8, ext_keys.get(t).copied().unwrap_or(0));
+            if t > 0 {
+                put32(b, 4, ext_keys[t - 1]);
+            }
+        }
+        for (t, b) in tables.into_iter().enumerate() {
+            blocks.push((if t == 0 { key } else { ext_keys[t - 1] }, b, true));
+        }
+        if parent == root {
+            link(&mut root_b, root, key);
+        } else {
+            let d = dirs.iter_mut().find(|d| d.1 == parent).unwrap();
+            link(&mut d.2, parent, key);
+        }
+    }
+    put32(&mut root_b, B - 200, u32::MAX);
+    blocks.push((root, root_b, true));
+    blocks.extend(dirs.into_iter().map(|d| (d.1, d.2, true)));
+    for (k, mut b, header) in blocks {
+        if header {
+            amiga_sum(&mut b);
+        }
+        img[k as usize * B..(k as usize + 1) * B].copy_from_slice(&b);
+    }
+    img
+}
+
+// ---- FAT floppies ----
+
+/// A 720 KiB FAT12 floppy (an Atari ST boot sector) holding `files` (`DIR/NAME` makes one
+/// folder level; names 8.3).
+pub fn fat12(files: &[(&str, &[u8])]) -> Vec<u8> {
+    const S: usize = 512;
+    let mut img = vec![0u8; 1440 * S];
+    img[0] = 0x60;
+    let w = |img: &mut Vec<u8>, o: usize, v: u16| img[o..o + 2].copy_from_slice(&v.to_le_bytes());
+    w(&mut img, 11, 512);
+    img[13] = 2;
+    w(&mut img, 14, 1);
+    img[16] = 2;
+    w(&mut img, 17, 112);
+    w(&mut img, 19, 1440);
+    img[21] = 0xF9;
+    w(&mut img, 22, 3);
+    w(&mut img, 24, 9);
+    w(&mut img, 26, 2);
+    let (fat, root, data) = (S, 7 * S, 14 * S);
+    let cluster = 2 * S;
+    let mut next = 2u16;
+    let fat_set = |img: &mut Vec<u8>, c: u16, v: u16| {
+        for f in 0..2 {
+            let at = fat + f * 3 * S + c as usize * 3 / 2;
+            let cur = u16::from_le_bytes([img[at], img[at + 1]]);
+            let new = if c & 1 == 0 {
+                (cur & 0xF000) | v
+            } else {
+                (cur & 0x000F) | (v << 4)
+            };
+            img[at..at + 2].copy_from_slice(&new.to_le_bytes());
+        }
+    };
+    let entry = |name: &str, attr: u8, start: u16, size: u32| {
+        let mut e = [b' '; 32];
+        let (base, ext) = name.split_once('.').unwrap_or((name, ""));
+        e[..base.len()].copy_from_slice(base.as_bytes());
+        e[8..8 + ext.len()].copy_from_slice(ext.as_bytes());
+        e[11] = attr;
+        e[12..26].fill(0);
+        e[26..28].copy_from_slice(&start.to_le_bytes());
+        e[28..32].copy_from_slice(&size.to_le_bytes());
+        e
+    };
+    let mut root_n = 0;
+    let mut subdir: Option<(String, u16, usize)> = None;
+    for (path, bytes) in files {
+        let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let n = bytes.len().div_ceil(cluster).max(1) as u16;
+        let start = next;
+        for k in 0..n {
+            let c = start + k;
+            fat_set(&mut img, c, if k + 1 == n { 0xFFF } else { c + 1 });
+            let at = data + (c as usize - 2) * cluster;
+            let part = &bytes[(k as usize * cluster).min(bytes.len())
+                ..((k as usize + 1) * cluster).min(bytes.len())];
+            img[at..at + part.len()].copy_from_slice(part);
+        }
+        next += n;
+        let e = entry(name, 0x20, start, bytes.len() as u32);
+        if dir.is_empty() {
+            img[root + 32 * root_n..root + 32 * (root_n + 1)].copy_from_slice(&e);
+            root_n += 1;
+        } else {
+            if subdir.is_none() {
+                let c = next;
+                next += 1;
+                fat_set(&mut img, c, 0xFFF);
+                let d = entry(dir, 0x10, c, 0);
+                img[root + 32 * root_n..root + 32 * (root_n + 1)].copy_from_slice(&d);
+                root_n += 1;
+                subdir = Some((dir.to_owned(), c, 0));
+            }
+            let (_, c, k) = subdir.as_mut().unwrap();
+            let at = data + (*c as usize - 2) * cluster + 32 * *k;
+            img[at..at + 32].copy_from_slice(&e);
+            *k += 1;
+        }
+    }
+    img
+}

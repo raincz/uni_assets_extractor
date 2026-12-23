@@ -10,7 +10,9 @@ it what the player owns and gets back the files by name:
 - **Disc images**: CloneCD (`.ccd/.img/.sub`), CUE/BIN (one file or one per track), plain
   ISOs, raw or cooked sectors; the ISO 9660 files of the data track, and the audio tracks as
   PCM. GOG itself ships some games as a disc image inside the installer: it opens in place.
-- **Amiga and Atari ST disks** (planned): ADF and `.st` images, the common packers.
+- **Amiga and floppy disks**: ADF (AmigaDOS OFS/FFS), Atari ST `.st` and `.msa`, PC floppy
+  images (FAT12/16); a disk in a game's own format hands over its raw image.
+- **Packed files**: RNC ProPack, Pack-Ice, ByteKiller (`pack`).
 
 What the files mean is the game's business. Telling which game or release a medium is
 belongs to the game too, through hashes it supplies (planned).
@@ -24,7 +26,9 @@ belongs to the game too, through hashes it supplies (planned).
 | Plain Inno installer (no GOG hooks) | listed and extracted through `innospect`, untested |
 | Folder (installed game, copied disc) | works |
 | Disc images (cue/bin, CloneCD, ISO, GOG's `.gog` + `.ins`) | works: ISO 9660 files, tracks as PCM, every raw sector's EDC checked |
-| Amiga, Atari ST | planned |
+| Amiga disks (ADF) | works: AmigaDOS OFS/FFS files with every checksum; raw image otherwise |
+| Floppy disks (`.st`, `.msa`, PC) | works: FAT12/16 files; raw image and geometry otherwise |
+| Packers (RNC, Pack-Ice, ByteKiller) | works: checksums checked |
 
 ## Use
 
@@ -58,11 +62,11 @@ let pal = view.read("DATA/PAL0-0.DAT")?;
 ```
 
 Command line (`uniextract`; MEDIUM is a path, then `--in <ENTRY>` to step into a nested
-medium, and `--as installer|disc|folder` to skip detection):
+medium, and `--as installer|disc|amiga|floppy|folder` to skip detection):
 
 - Exploring, no manifest needed: `info <MEDIUM>` (what it is: kind, layout, its files and
   their hashes, tracks, nested media), `tree <MEDIUM>` (the nesting), `list`, `extract
-  <MEDIUM> <DIR>`, `track <MEDIUM> <N>` (a disc's track to standard output).
+  <MEDIUM> <DIR> [--unpack]`, `track <MEDIUM> <N>` (a disc's track to standard output).
 - Writing a manifest: `describe <MEDIUM> <ID>` (one medium as a manifest entry), `draft
   <PATH>...` (every path and what is nested in it, `holds` filled in, one set; it reads at
   once). Both take `--files <GLOB>` and `--container-only`; `draft` also `--markers`.

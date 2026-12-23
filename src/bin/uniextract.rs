@@ -6,7 +6,9 @@
 //!                                     tracks, entries, the media nested in it
 //!   uniextract tree <MEDIUM>          the media nested in it, as a scan sees them
 //!   uniextract list <MEDIUM>          its entries (and a disc's tracks)
-//!   uniextract extract <MEDIUM> <DIR> every entry, written under DIR
+//!   uniextract extract <MEDIUM> <DIR> [--unpack]
+//!                                     every entry, written under DIR (`--unpack`: packed
+//!                                     ones unpacked, where a magic names the packer)
 //!   uniextract track <MEDIUM> <N>     a disc's track N to standard output (audio: 16-bit
 //!                                     stereo PCM at 44,100 Hz)
 //!   uniextract describe <MEDIUM> <ID> [--files <GLOB>]... [--container-only]
@@ -23,7 +25,8 @@
 //!   uniextract view <MANIFEST.toml> <PATH> <SET> [<FILE>]
 //!
 //! MEDIUM: a GOG or other Inno installer, a disc image (any of its parts: the image, a `.cue`,
-//! `.ins` or `.ccd`), or a folder; then `--in <ENTRY>` opens an entry of it as a medium in
+//! `.ins` or `.ccd`), an Amiga disk (ADF), a floppy disk (`.st`, `.msa`, PC `.img`), or a
+//! folder; then `--in <ENTRY>` opens an entry of it as a medium in
 //! turn (repeatable), and `--as <KIND>` opens the last one as that kind, skipping detection
 //! (installer, disc, folder): for what detection refuses, and to hear why.
 
@@ -35,7 +38,7 @@ use uni_assets_extractor::{
 };
 
 const USAGE: &str = "usage: uniextract info|tree|list <MEDIUM>
-       uniextract extract <MEDIUM> <DIR>
+       uniextract extract <MEDIUM> <DIR> [--unpack]
        uniextract track <MEDIUM> <N>
        uniextract describe <MEDIUM> <ID> [--files <GLOB>]... [--container-only]
        uniextract draft <PATH>... [--files <GLOB>]... [--container-only] [--markers]
@@ -43,7 +46,7 @@ const USAGE: &str = "usage: uniextract info|tree|list <MEDIUM>
        uniextract status|verify <MANIFEST.toml> <STORE>
        uniextract import <MANIFEST.toml> <STORE> <PATH> [--replace]
        uniextract view <MANIFEST.toml> <PATH> <SET> [<FILE>]
-MEDIUM: <PATH> [--in <ENTRY>]... [--as installer|disc|folder]";
+MEDIUM: <PATH> [--in <ENTRY>]... [--as installer|disc|amiga|floppy|folder]";
 
 struct Dots {
     last: u64,
@@ -380,6 +383,32 @@ fn run(args: &[String]) -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
             eprintln!();
             println!("{} files into {dir}", written.len());
+            Ok(())
+        }
+        ("extract", [dir, flag]) if flag == "--unpack" => {
+            let mut unpacked = 0;
+            for e in m.entries() {
+                let data = m
+                    .read(&e.path)
+                    .map_err(|err| format!("{}: {err}", e.path))?;
+                let out = match uni_assets_extractor::pack::unpack(&data) {
+                    Ok(Some((_, out))) => {
+                        unpacked += 1;
+                        out
+                    }
+                    Ok(None) => data,
+                    Err(err) => return Err(format!("{}: {err}", e.path)),
+                };
+                let dest = Path::new(dir).join(&e.path);
+                if let Some(parent) = dest.parent() {
+                    std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+                }
+                std::fs::write(&dest, out).map_err(|err| format!("{}: {err}", dest.display()))?;
+            }
+            println!(
+                "{} files into {dir}, {unpacked} of them unpacked",
+                m.entries().len()
+            );
             Ok(())
         }
         ("track", [n]) => {

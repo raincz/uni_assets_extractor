@@ -10,12 +10,15 @@
 //! (docs/roadmap.md): external `setup-N.bin` slices, disc images (CloneCD, CUE/BIN, ISO 9660,
 //! Red Book audio), Amiga ADF and Atari ST disks with their common packers.
 
+mod amiga;
 mod disc;
+mod floppy;
 mod folder;
 mod gog;
 mod hash;
 pub mod manifest;
 mod medium;
+pub mod pack;
 mod scan;
 mod store;
 mod view;

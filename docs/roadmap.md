@@ -54,11 +54,28 @@
   finding its `.bin` slices (M2), ADF and Atari ST kinds (M5), and whatever the two ports
   ask for as they adopt it.
 
-## M5: Amiga and Atari ST
-- ADF (OFS and FFS, standard sectors), Atari ST `.st` (FAT12).
-- Common packers: Pack-Ice, ByteKiller, PowerPacker, Imploder, RNC ProPack.
-- IFF containers (ILBM, 8SVX, ANIM) as building blocks; possibly a ProTracker MOD renderer.
-- Non-standard or copy-protected disk formats (IPF, DMS) only for a game that needs them.
+## M5: Amiga and Atari ST, packers (done 2026-12-23)
+- Amiga disks (ADF, double and high density): AmigaDOS OFS and FFS files, every header and
+  OFS data block checksum checked; a disk in a game's own format opens with no entries and
+  hands over its raw image (`Medium::disk_image`).
+- Floppy disks with 512-byte sectors: Atari ST `.st`, `.msa` (unpacked), PC images; FAT12
+  and FAT16 files; otherwise the raw image, the geometry guessed from the size.
+- Packers (`pack`): RNC ProPack, Pack-Ice, ByteKiller; RNC and Pack-Ice told by their magic,
+  ByteKiller only when asked (its checksum tells a wrong guess).
+- Tested on disks and archives made in the tests, the real Shadowlands Amiga and Atari ST
+  dumps (an empty AmigaDOS file system on the program disk; the game's own format
+  elsewhere), and all three packers on the real files of the two games.
+- Stays in the games: their own disk layouts (one port's `DOS2` file table and its Atari
+  block order), their archives and content formats (IFF, MOD, the games' own).
+
+## What gets in
+A format enters only when one of the games this crate serves needs it, and only if it is
+not specific to one game. Nothing speculative: no PowerPacker, Imploder, DMS, IPF or
+extended ADF until a game asks; then the same rule decides.
+
+If a game wants its own disk format's files as entries (for markers, content matches and
+views), the way in is a hook through which the game supplies the layout as code, not the
+format itself. Built when a game asks for it.
 
 ## Publishing
 - Licence: GPL-3.0-or-later (decided 2026-12-23).

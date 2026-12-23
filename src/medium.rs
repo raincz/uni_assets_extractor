@@ -8,7 +8,9 @@
 //! Which reader sits behind a kind (a third-party crate, a workaround, our own code) is not
 //! part of the interface (docs/design.md).
 
+use crate::amiga::Adf;
 use crate::disc::{Disc, Place, SHEET_MAX, SYNC, Track, looks_like_sheet};
+use crate::floppy::Floppy;
 use crate::hash::{Digests, Hasher};
 use crate::{Entry, Error, Progress, Quiet, Result, folder::Folder, gog::Installer};
 use std::io::Write;
@@ -28,6 +30,12 @@ pub enum Kind {
     /// An optical disc image (cue/bin, CloneCD, ISO; raw or cooked sectors): the ISO 9660
     /// files of its data track, and its tracks.
     DiscImage,
+    /// An Amiga disk image (ADF): the AmigaDOS files when it has them, else none (its raw
+    /// image for the game's own format).
+    AmigaDisk,
+    /// A floppy disk image (Atari ST `.st`/`.msa`, PC `.img`): the FAT files when it has
+    /// them, else none (its raw image for the game's own format).
+    FloppyDisk,
 }
 
 impl std::str::FromStr for Kind {
@@ -41,9 +49,11 @@ impl std::str::FromStr for Kind {
             "inno-installer" | "inno" | "installer" => Kind::InnoInstaller,
             "disc-image" | "disc" | "iso" | "cue" | "image" => Kind::DiscImage,
             "folder" | "dir" => Kind::Folder,
+            "amiga-disk" | "amiga" | "adf" => Kind::AmigaDisk,
+            "floppy-disk" | "floppy" | "st" | "msa" => Kind::FloppyDisk,
             _ => {
                 return Err(Error::Unsupported(format!(
-                    "no kind of medium called {s:?} (installer, disc, folder)"
+                    "no kind of medium called {s:?} (installer, disc, amiga, floppy, folder)"
                 )));
             }
         })
@@ -58,6 +68,8 @@ impl Kind {
             Kind::InnoInstaller => "Inno Setup installer",
             Kind::Folder => "folder",
             Kind::DiscImage => "disc image",
+            Kind::AmigaDisk => "Amiga disk",
+            Kind::FloppyDisk => "floppy disk",
         }
     }
 }
@@ -84,6 +96,8 @@ enum Reader {
     Installer(Installer),
     Folder(Folder),
     Disc(Disc),
+    Amiga(Adf),
+    Floppy(Floppy),
 }
 
 /// One opened medium: its kind, its entries, and the means to read them.
@@ -106,6 +120,10 @@ pub(crate) enum Sniff {
     Sheet,
     /// A disc image, raw (sync pattern) or cooked (ISO 9660 at sector 16).
     Image,
+    /// An Amiga disk image (by its size, or a `DOS` bootblock at that size).
+    Amiga,
+    /// A floppy image (an MSA header, a FAT boot sector, or a common floppy size).
+    Floppy,
 }
 
 /// [`sniff`], or what a forced kind reads as.
@@ -115,6 +133,8 @@ fn sniff_as(forced: Option<Kind>, head: &[u8], size: u64) -> Option<Sniff> {
         Some(Kind::GogInstaller | Kind::InnoInstaller) => Some(Sniff::Exe),
         Some(Kind::DiscImage) if looks_like_sheet(head) => Some(Sniff::Sheet),
         Some(Kind::DiscImage) => Some(Sniff::Image),
+        Some(Kind::AmigaDisk) => Some(Sniff::Amiga),
+        Some(Kind::FloppyDisk) => Some(Sniff::Floppy),
         Some(Kind::Folder) => None,
     }
 }
@@ -131,6 +151,19 @@ pub(crate) fn sniff(head: &[u8], size: u64) -> Option<Sniff> {
     }
     if size <= SHEET_MAX && looks_like_sheet(head) {
         return Some(Sniff::Sheet);
+    }
+    let amiga = size == crate::amiga::DD || size == crate::amiga::HD;
+    if amiga && head.starts_with(b"DOS") {
+        return Some(Sniff::Amiga);
+    }
+    if crate::floppy::has_fat(head, size) {
+        return Some(Sniff::Floppy);
+    }
+    if amiga {
+        return Some(Sniff::Amiga);
+    }
+    if crate::floppy::looks_like_floppy(head, size) {
+        return Some(Sniff::Floppy);
     }
     None
 }
@@ -188,6 +221,11 @@ impl Medium {
             }
             Some(Sniff::Image) => Ok(disc(Disc::open_image(&Place::Dir(dir), &file)?)),
             Some(Sniff::Sheet) => Ok(disc(Disc::open_sheet(&Place::Dir(dir), &file)?)),
+            Some(k @ (Sniff::Amiga | Sniff::Floppy)) => Ok(Medium {
+                name: name.clone(),
+                files: vec![path.to_path_buf()],
+                reader: disk(k, Blob::new(std::fs::read(path)?))?,
+            }),
             None => Err(not_a_medium()),
         }
     }
@@ -215,6 +253,7 @@ impl Medium {
                     "{name} is a cue sheet; the disc image it describes is needed too"
                 )));
             }
+            Some(k @ (Sniff::Amiga | Sniff::Floppy)) => disk(k, Blob::new(data))?,
             None => return Err(not_a_medium()),
         };
         Ok(Medium {
@@ -230,6 +269,18 @@ impl Medium {
             Reader::Installer(_) => Kind::InnoInstaller,
             Reader::Folder(_) => Kind::Folder,
             Reader::Disc(_) => Kind::DiscImage,
+            Reader::Amiga(_) => Kind::AmigaDisk,
+            Reader::Floppy(_) => Kind::FloppyDisk,
+        }
+    }
+
+    /// The raw image of an Amiga or floppy disk (an MSA archive unpacked), for a game's own
+    /// disk format: many games read their disks with their own loader and file table.
+    pub fn disk_image(&self) -> Option<&[u8]> {
+        match &self.reader {
+            Reader::Amiga(a) => Some(a.image()),
+            Reader::Floppy(f) => Some(f.image()),
+            _ => None,
         }
     }
 
@@ -251,6 +302,8 @@ impl Medium {
             Reader::Installer(i) => i.entries(),
             Reader::Folder(f) => f.entries(),
             Reader::Disc(d) => d.entries(),
+            Reader::Amiga(a) => a.entries(),
+            Reader::Floppy(f) => f.entries(),
         }
     }
 
@@ -384,12 +437,18 @@ impl Medium {
             Some(Sniff::Exe) => Medium::installer(&name, self.read(rel)?),
             Some(Sniff::Image) => Ok(disc(Disc::open_image(&place, file)?)),
             Some(Sniff::Sheet) => Ok(disc(Disc::open_sheet(&place, file)?)),
+            Some(k @ (Sniff::Amiga | Sniff::Floppy)) => Ok(Medium {
+                name: name.clone(),
+                files: Vec::new(),
+                reader: disk(k, Blob::new(self.read(rel)?))?,
+            }),
             None => Err(not_a_medium()),
         }
     }
 
     /// The media nested in this one, opened one at a time, in the order a scan opens them:
-    /// disc images (each bringing the cue sheets beside it that name it), then cue sheets
+    /// disc and disk images (a disc bringing the cue sheets beside it that name it), then cue
+    /// sheets
     /// whose image is not beside them (so the missing image is reported), then executables
     /// that are installers. An executable that is no installer is game data and is skipped;
     /// anything else that fails to open is yielded with its error.
@@ -417,7 +476,7 @@ impl Medium {
         out.extend(
             sniffed
                 .iter()
-                .filter(|s| s.1 == Sniff::Image)
+                .filter(|s| matches!(s.1, Sniff::Image | Sniff::Amiga | Sniff::Floppy))
                 .map(|&(i, k)| (path(i), k)),
         );
         for &(i, k) in sniffed.iter().filter(|s| s.1 == Sniff::Sheet) {
@@ -454,6 +513,8 @@ impl Medium {
         match &self.reader {
             Reader::Installer(i) => i.details().to_vec(),
             Reader::Disc(d) => d.details(),
+            Reader::Amiga(a) => a.details(),
+            Reader::Floppy(f) => f.details(),
             Reader::Folder(f) => vec![("files", f.entries().len().to_string())],
         }
     }
@@ -494,6 +555,14 @@ impl Medium {
                     (name.clone(), size, piece)
                 })
                 .collect(),
+            Reader::Amiga(_) | Reader::Floppy(_) if self.files.is_empty() => {
+                let b = match &self.reader {
+                    Reader::Amiga(a) => a.blob(),
+                    Reader::Floppy(f) => f.blob(),
+                    _ => unreachable!(),
+                };
+                vec![(self.name.clone(), b.len() as u64, Piece::Bytes(b))]
+            }
             Reader::Installer(i) if self.files.is_empty() => {
                 vec![(
                     self.name.clone(),
@@ -501,7 +570,7 @@ impl Medium {
                     Piece::Bytes(i.bytes()),
                 )]
             }
-            Reader::Installer(_) => self
+            Reader::Installer(_) | Reader::Amiga(_) | Reader::Floppy(_) => self
                 .files
                 .iter()
                 .map(|p| {
@@ -564,6 +633,8 @@ impl Medium {
             Reader::Installer(r) => r.unpack(i, w, progress, done, total),
             Reader::Folder(r) => r.unpack(i, w, progress, done, total),
             Reader::Disc(r) => r.unpack(i, w, progress, done, total),
+            Reader::Amiga(r) => r.unpack(i, w, progress, done, total),
+            Reader::Floppy(r) => r.unpack(i, w, progress, done, total),
         }
     }
 }
@@ -628,6 +699,14 @@ impl Piece<'_> {
         }
         Ok(h.finish())
     }
+}
+
+/// An Amiga or floppy disk from its bytes.
+fn disk(kind: Sniff, data: Blob) -> Result<Reader> {
+    Ok(match kind {
+        Sniff::Amiga => Reader::Amiga(Adf::open(data)?),
+        _ => Reader::Floppy(Floppy::open(data)?),
+    })
 }
 
 fn not_a_medium() -> Error {

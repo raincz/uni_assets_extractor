@@ -15,6 +15,10 @@ anything first.
 
 - **No game knowledge.** It returns files by install-relative name. Which files a game keeps,
   and what they mean, is the caller's.
+- **Only what a game needs.** A format (a medium kind, a file system, a packer) enters when
+  one of the games served needs it, and only if it is not specific to one game. A game's own
+  disk layout or archive stays in the game; the crate hands it the raw image
+  (`Medium::disk_image`). This keeps the crate from growing a routine per format ever made.
 - **Identification is a hook.** Telling a game or a release apart (good dump, flawed dump,
   unknown) works from hashes the game supplies; the crate offers the hashing and the lookup,
   not a database.

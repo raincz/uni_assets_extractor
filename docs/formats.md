@@ -69,3 +69,50 @@ isn't obvious.
   sectors: a zero length byte pads to the next. Names lose the `;1` version and a trailing
   dot, and keep their case (lookups ignore it). Level 1 only: no Joliet or Rock Ridge names,
   no multi-extent files, no further sessions. Directories deeper than 16 levels are refused.
+
+## Amiga disks (ADF)
+
+- **The image:** the disk's sectors in order, 512 bytes each: 1,760 of them (901,120 bytes)
+  for double density, 3,520 (1,802,240) for high density. Told by that size; a disk whose
+  bootblock starts `DOS` is Amiga even if its size would also fit a floppy.
+- **AmigaDOS:** bootblock `DOS` and a flag byte (bit 0: FFS, else OFS). The root block is the
+  middle block (880 or 1,760). Every block's longwords, its checksum (at 20) included, sum
+  to zero. A header block: type 2 at 0, its own number at 4, the hash table (72 entries) at
+  24, the name (length byte, up to 30 characters, ISO 8859-1) at 432, the next entry of the
+  hash chain at 496, the parent at 500, the secondary type at 508 (root 1, folder 2, file
+  −3, links 3, 4, −4: not followed). A file header adds the block count at 8, the size at
+  324, the data block table at 24 (filled from its end backwards) and the next extension
+  block at 504 (type 16, the same table). FFS data blocks are 512 bytes of data; OFS data
+  blocks have a 24-byte header (type 8, header, sequence, data size at 12, next, checksum).
+- **Not AmigaDOS:** many games boot their own loader and keep their own file table (a
+  `DOS` bootblock with an empty file system is common too: the files are raw blocks). The
+  disk opens with no entries; the game reads `disk_image()`.
+
+## Floppy disks (Atari ST, PC)
+
+- **The image:** 512-byte sectors, track by track, side 0 then side 1 of each track. Told by
+  a FAT boot sector, an MSA header, or a common size: PC 160 KiB to 2.88 MiB, Atari ST 80 to
+  84 tracks of 9 to 11 sectors on one or two sides.
+- **FAT:** the BIOS parameter block in the boot sector (little-endian: bytes per sector at
+  11, sectors per cluster at 13, reserved sectors at 14, FAT count at 16, root entries at
+  17, total sectors at 19, sectors per FAT at 22, sectors per track at 24, sides at 26).
+  Under 4,085 clusters it is FAT12 (12-bit entries), else FAT16. Directory entries are 32
+  bytes: an 8.3 name, attributes at 11 (`0x10` folder, `0x08` volume label or long-name
+  part, skipped), the first cluster at 26, the size at 28; `E5` marks a deleted one, `00`
+  the end. Atari ST disks use the same layout (their boot sector starts with a 68000 branch,
+  `60`, and needs no `55 AA`).
+- **MSA** (Magic Shadow Archiver): `0E 0F`, sectors per track, sides − 1, first and last
+  track (big-endian words), then per track and side a length word and the track, stored as
+  is when the length is a whole track, else run-length coded: `E5`, the byte, a count word;
+  any other byte is itself.
+- **No FAT** (a game's own format): no entries, the geometry from the size, the raw image.
+
+## Packers
+
+- **RNC ProPack:** `RNC`, method (1 or 2), unpacked and packed sizes, CRC-16 (ARC) of each,
+  leeway and chunk count: an 18-byte big-endian header, both CRCs checked.
+- **Pack-Ice:** `Ice!` (old) or `ICE!` (2.4), packed and unpacked sizes; read backwards from
+  the end, optionally with "picture" mode (the last 32,000 bytes bit-transposed).
+- **ByteKiller:** no magic: the packed length (big-endian) first, the XOR checksum and the
+  unpacked size last; read backwards. Unpacked only when asked; the checksum must come out
+  zero.
