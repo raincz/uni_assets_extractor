@@ -152,7 +152,9 @@ the game asks for another; combining pieces from several copies stays the game's
 
 ## Build order
 
-1. `Medium` over what reads today (GOG installer, folder), with nested media.
+1. `Medium` over what reads today (GOG installer, folder), with nested media. Done
+   2026-12-23; nested media are read into memory for now (fine for an installer in a
+   folder, heavy for a 400 MB disc image in an installer: revisit with M3).
 2. Manifest types, `scan` and the report.
 3. `Store`: index, status, verify, import.
 4. `View`: mounts, shadowing, aliases, case-insensitive lookup.

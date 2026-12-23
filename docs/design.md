@@ -72,15 +72,16 @@ it for everything, not before.
 
 ## The shape of the API
 
-Today, per medium: `gog::Installer::parse(&bytes)` → `entries()`, `entry(path)`,
-`product_id()`, `read(path)`, `extract(path, writer, progress)`, `extract_all(dir, keep,
-progress)`.
+Today: `Medium::open(path)` takes a file or a folder and tells by content what it is (a GOG
+installer, another Inno installer, a folder). Every medium answers the same calls: `kind()`,
+`entries()` (path, size, the MD5 the medium records if any), `entry(path)`, `read(path)`,
+`extract(path, writer, progress)`, `extract_all(dir, keep, progress)`, `files()` (the files on
+disk it is made of, what an import copies), and `open_nested(path)` for an entry that is a
+medium in turn. Lookups ignore case and slash style. The readers behind the kinds are
+private modules.
 
-Planned, over all media (roadmap M4): one entry point that takes a path (an EXE with or
-without its `.bin` files, a `.cue`, `.ccd`, `.iso`, `.adf`, `.st`, or an installed folder)
-and returns a `Medium`: what kind it is, its files as a virtual tree, nested media opened in
-turn (a disc image inside an installer is itself a medium), and the hashes for
-identification.
+Next (docs/manifest.md): the game's manifest, scanning a candidate against it, the store
+with its index, and views over a set of media.
 
 ## Where it comes from
 

@@ -21,21 +21,27 @@ belongs to the game too, through hashes it supplies (planned).
 | GOG installer, single EXE | works: every part and file MD5-checked, streaming, progress and cancel |
 | GOG installer + `setup-N.bin` | not yet (milestone M2) |
 | Plain Inno installer (no GOG hooks) | listed and extracted through `innospect`, untested |
+| Folder (installed game, copied disc) | works |
 | Disc images, Amiga, Atari ST | planned |
 
 ## Use
 
 ```rust
-let data = std::fs::read("setup_game_1.0_(12345).exe")?;
-let inst = uni_assets_extractor::gog::Installer::parse(&data)?;
-println!("GOG product {:?}", inst.product_id());
-for e in inst.entries() {
+use uni_assets_extractor::Medium;
+
+// An installer EXE, another Inno installer, or a folder: told apart by content.
+let m = Medium::open("setup_game_1.0_(12345).exe".as_ref())?;
+println!("{} (GOG product {:?})", m.kind().label(), m.gog_product_id());
+for e in m.entries() {
     println!("{} ({} bytes)", e.path, e.size);
 }
-let exe = inst.read("GAME/GAME.EXE")?;
+let exe = m.read("GAME/GAME.EXE")?; // case and slash style ignored; checksums verified
 ```
 
-Command line: `uniextract list <MEDIUM>`, `uniextract extract <MEDIUM> <DIR>`.
+An entry that is itself a medium (an installer in a folder) opens with `m.open_nested(path)`.
+
+Command line: `uniextract list <MEDIUM> [--in <ENTRY>]...`,
+`uniextract extract <MEDIUM> [--in <ENTRY>]... <DIR>`.
 
 ## Tests
 

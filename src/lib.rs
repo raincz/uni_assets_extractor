@@ -1,16 +1,20 @@
 //! UniAssetExtractor: the files out of retail game media, with no game knowledge.
 //!
 //! A game port hands it what the player has (a GOG offline installer, a disc image, a disk
-//! image, an installed folder) and gets the files back by their install-relative names. What
-//! the files *mean* is the game's business; telling which game or release a medium is (by
-//! hashes the game supplies) is a small hook, not built in.
+//! image, an installed folder) and gets the files back by their names inside it. What the
+//! files *mean* is the game's business; which release a medium is, the game declares in a
+//! manifest (docs/manifest.md, planned).
 //!
-//! Done: GOG offline installers (Inno Setup) read straight from the EXE ([`gog`]). Planned
-//! (docs/roadmap.md): external `setup-N.bin` slices, plain (non-GOG) Inno installers, disc
-//! images (CloneCD, CUE/BIN, ISO 9660, Red Book audio), Amiga ADF and Atari ST disks with
-//! their common packers, and one [`Medium`]-style entry point over all of them.
+//! Every medium is a [`Medium`], opened by content with [`Medium::open`]. Read today: GOG
+//! offline installers straight from the EXE, plain Inno installers, folders. Planned
+//! (docs/roadmap.md): external `setup-N.bin` slices, disc images (CloneCD, CUE/BIN, ISO 9660,
+//! Red Book audio), Amiga ADF and Atari ST disks with their common packers.
 
-pub mod gog;
+mod folder;
+mod gog;
+mod medium;
+
+pub use medium::{Kind, Medium};
 
 use std::fmt;
 
@@ -50,6 +54,19 @@ impl From<std::io::Error> for Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// One file a medium holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// Its path inside the medium: forward slashes, made safe ([`safe_rel`]), the medium's
+    /// own case. Lookups ignore case.
+    pub path: String,
+    /// Unpacked size in bytes.
+    pub size: u64,
+    /// The MD5 the medium itself records for it (lowercase hex), when it records one: GOG
+    /// installers do, folders and plain Inno files don't.
+    pub md5: Option<String>,
+}
 
 /// Byte progress of a long read, and the caller's way to stop it. `report` is called after
 /// every buffer with the bytes done so far and the total expected; `cancelled` is polled

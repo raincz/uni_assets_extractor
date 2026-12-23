@@ -1,5 +1,5 @@
 //! GOG offline installers (Inno Setup), read in process from the EXE: no install, no external
-//! tool, any platform.
+//! tool, any platform. Games reach this through [`crate::Medium`]; this module is internal.
 //!
 //! **GOG's layout.** Every game file is stored under an MD5-hash name in `{tmp}`, split into
 //! parts (10 MiB each), each part zlib-compressed. The real name rides the first part's Inno
@@ -16,155 +16,107 @@
 //! `innospect` 0.2.0 decompresses every chunk with the installer's method regardless (an LZMA
 //! error on these). So a plain single-slice chunk is sliced here directly: setup-1 + the
 //! entry's offset, the 4-byte `zlb\x1a` magic, then the file at its offset in the chunk.
-//! Anything else goes through `innospect`.
+//! Where each part lies is worked out once, at parse time. Anything else goes through
+//! `innospect`, which borrows the bytes: it is parsed again for such a read, as the
+//! installer owns its bytes and keeps no borrowing parser.
 //!
 //! **Not yet:** external slices (`setup-1.bin`, `setup-2.bin`, … beside the EXE, used by the
 //! larger releases): `innospect` 0.2.0 refuses them (`ExternalSlice`) and this module reports
 //! [`Error::Unsupported`]. Roadmap M2.
 //!
-//! Merged from two working ports' readers (docs/sources.md); every part's and every file's
-//! MD5 and size are checked, so a damaged download is reported, never silently imported.
+//! Merged from two working ports' readers; every part's and every file's MD5 and size are
+//! checked, so a damaged download is reported, never silently imported.
 
-use crate::{Error, Progress, Quiet, Result, hex, safe_rel};
+use crate::medium::{Blob, pump};
+use crate::{Entry, Error, Progress, Result, hex, safe_rel};
 use md5::{Digest, Md5};
-use std::io::{Read, Write};
-use std::path::Path;
-
-/// One file the installer holds, by its install-relative path.
-#[derive(Debug, Clone)]
-pub struct Entry {
-    /// Install-relative, forward slashes, made safe (`crate::safe_rel`).
-    pub path: String,
-    /// Unpacked size in bytes.
-    pub size: u64,
-    /// GOG's MD5 of the whole file (lowercase hex); None for plain Inno files.
-    pub md5: Option<String>,
-}
+use std::io::Write;
 
 /// Where an entry's bytes are.
-#[derive(Debug, Clone)]
 enum Source {
-    /// GOG parts: (installer file index, part md5, real size), in order.
-    Gog(Vec<(usize, String, u64)>),
-    /// A plain Inno file entry.
+    /// GOG parts, in order.
+    Gog(Vec<Part>),
+    /// A plain Inno file entry (installer file index).
     Plain(usize),
 }
 
-/// A GOG offline installer, parsed: its file list, and the means to unpack any file.
-pub struct Installer<'a> {
-    data: &'a [u8],
-    inst: innospect::InnoInstaller<'a>,
-    entries: Vec<(Entry, Source)>,
+/// One GOG part: one zlib stream, with its own MD5 and unpacked size.
+struct Part {
+    /// The installer file entry holding it.
+    index: usize,
+    md5: String,
+    size: u64,
+    at: Stored,
 }
 
-impl<'a> Installer<'a> {
+/// Where a part's stored (zlib) bytes are, found at parse time.
+enum Stored {
+    /// Directly in the EXE, at this byte range.
+    Slice(usize, usize),
+    /// In a chunk only `innospect` unpacks (compressed, encrypted, filtered, or spanning
+    /// slices).
+    Inno,
+    /// In external `setup-N.bin` slices.
+    External,
+    /// Its location does not hold together: the reason, reported when it is read.
+    Damaged(&'static str),
+}
+
+/// A GOG (or plain Inno) installer, parsed: its file list, and the means to unpack any file.
+pub(crate) struct Installer {
+    data: Blob,
+    entries: Vec<Entry>,
+    sources: Vec<Source>,
+    gog: bool,
+}
+
+impl Installer {
     /// Parse the installer EXE's bytes (the whole file).
-    pub fn parse(data: &'a [u8]) -> Result<Self> {
-        let inst = innospect::InnoInstaller::from_bytes(data).map_err(|e| {
+    pub fn parse(data: Blob) -> Result<Self> {
+        let inst = innospect::InnoInstaller::from_bytes(&data).map_err(|e| {
             Error::Unsupported(format!(
                 "not an Inno Setup installer this version reads ({e})"
             ))
         })?;
-        let mut entries = gog_entries(&inst)?;
-        if entries.is_empty() {
-            entries = plain_entries(&inst);
+        let mut found = gog_entries(&inst, &data)?;
+        let gog = !found.is_empty();
+        if !gog {
+            found = plain_entries(&inst);
         }
+        drop(inst);
+        let (entries, sources) = found.into_iter().unzip();
         Ok(Installer {
             data,
-            inst,
             entries,
+            sources,
+            gog,
         })
     }
 
-    /// The files, in installer order.
-    pub fn entries(&self) -> impl Iterator<Item = &Entry> {
-        self.entries.iter().map(|(e, _)| e)
+    /// Whether the files came from GOG's hooks (else: plain Inno destinations).
+    pub fn is_gog(&self) -> bool {
+        self.gog
     }
 
-    /// The entry at install-relative `path` (case-insensitive).
-    pub fn entry(&self, path: &str) -> Option<&Entry> {
-        self.find(path).map(|(e, _)| e)
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
     }
 
-    /// GOG's product id: the `<id>` of the `goggame-<id>.info` the installer installs (how a
-    /// port tells which game an installer is, before unpacking anything).
-    pub fn product_id(&self) -> Option<&str> {
-        self.entries().find_map(|e| {
-            let name = e.path.rsplit('/').next()?;
-            name.strip_prefix("goggame-")?.strip_suffix(".info")
-        })
-    }
-
-    /// One file, unpacked into memory, checked.
-    pub fn read(&self, path: &str) -> Result<Vec<u8>> {
-        let mut out = Vec::new();
-        self.extract(path, &mut out, &mut Quiet)?;
-        Ok(out)
-    }
-
-    /// One file, unpacked into `w` as it streams, every part's and the whole file's MD5 and
-    /// size checked. The bytes written so far stay written when it fails: write to a staging
-    /// place and keep it only on success. Returns the size.
-    pub fn extract(
+    /// Entry `i`, unpacked into `w` as it streams, every part's and the whole file's MD5 and
+    /// size checked.
+    pub fn unpack(
         &self,
-        path: &str,
-        w: &mut dyn Write,
-        progress: &mut dyn Progress,
-    ) -> Result<u64> {
-        let (e, src) = self
-            .find(path)
-            .ok_or_else(|| Error::NotFound(path.to_owned()))?;
-        let mut done = 0;
-        self.unpack(e, src, w, progress, &mut done, e.size)?;
-        Ok(done)
-    }
-
-    /// Every file `keep` accepts, unpacked under `dir` at its install-relative path, with
-    /// byte progress over the whole set. Returns the paths written.
-    pub fn extract_all(
-        &self,
-        dir: &Path,
-        keep: &dyn Fn(&Entry) -> bool,
-        progress: &mut dyn Progress,
-    ) -> Result<Vec<String>> {
-        let chosen: Vec<_> = self.entries.iter().filter(|(e, _)| keep(e)).collect();
-        let total = chosen.iter().map(|(e, _)| e.size).sum();
-        let mut done = 0;
-        let mut out = Vec::new();
-        for (e, src) in chosen {
-            let dest = dir.join(&e.path);
-            if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let mut w = std::io::BufWriter::new(std::fs::File::create(&dest)?);
-            self.unpack(e, src, &mut w, progress, &mut done, total)?;
-            w.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-            out.push(e.path.clone());
-        }
-        Ok(out)
-    }
-
-    fn find(&self, path: &str) -> Option<&(Entry, Source)> {
-        let path = path.replace('\\', "/");
-        self.entries
-            .iter()
-            .find(|(e, _)| e.path.eq_ignore_ascii_case(&path))
-    }
-
-    fn unpack(
-        &self,
-        e: &Entry,
-        src: &Source,
+        i: usize,
         w: &mut dyn Write,
         progress: &mut dyn Progress,
         done: &mut u64,
         total: u64,
     ) -> Result<()> {
-        let mut buf = vec![0u8; 1 << 20];
-        match src {
+        let e = &self.entries[i];
+        match &self.sources[i] {
             Source::Gog(parts) => {
                 let mut whole = Md5::new();
-                for (n, (index, part_md5, size)) in parts.iter().enumerate() {
+                for (n, p) in parts.iter().enumerate() {
                     let bad = |what: &str| {
                         Error::Damaged(format!(
                             "{} part {} of {} {what}: the installer may be damaged",
@@ -173,29 +125,34 @@ impl<'a> Installer<'a> {
                             parts.len()
                         ))
                     };
-                    let raw = self.part(*index)?;
-                    let mut z = flate2::read::ZlibDecoder::new(raw);
+                    let inst;
+                    let mut raw: Box<dyn std::io::Read + '_> = match p.at {
+                        Stored::Slice(a, b) => Box::new(&self.data[a..b]),
+                        Stored::Inno => {
+                            inst = self.reparse()?;
+                            Box::new(inst.extract(&inst.files()[p.index]).map_err(inno_error)?)
+                        }
+                        Stored::External => return Err(external_slices()),
+                        Stored::Damaged(why) => return Err(Error::Damaged(why.into())),
+                    };
+                    let mut z = flate2::read::ZlibDecoder::new(&mut raw);
                     let mut part = Md5::new();
-                    let mut got = 0u64;
-                    loop {
-                        if progress.cancelled() {
-                            return Err(Error::Cancelled);
-                        }
-                        let k = z.read(&mut buf).map_err(|_| bad("does not unpack"))?;
-                        if k == 0 {
-                            break;
-                        }
-                        part.update(&buf[..k]);
-                        whole.update(&buf[..k]);
-                        w.write_all(&buf[..k])?;
-                        got += k as u64;
-                        *done += k as u64;
-                        progress.report(*done, total);
-                    }
-                    if got != *size {
+                    let got = pump(
+                        &mut z,
+                        w,
+                        progress,
+                        done,
+                        total,
+                        &mut |b| {
+                            part.update(b);
+                            whole.update(b);
+                        },
+                        &|_| bad("does not unpack"),
+                    )?;
+                    if got != p.size {
                         return Err(bad("has the wrong size"));
                     }
-                    if !hex(&part.finalize()).eq_ignore_ascii_case(part_md5) {
+                    if !hex(&part.finalize()).eq_ignore_ascii_case(&p.md5) {
                         return Err(bad("fails its checksum"));
                     }
                 }
@@ -208,65 +165,65 @@ impl<'a> Installer<'a> {
                 }
             }
             Source::Plain(index) => {
-                let file = &self.inst.files()[*index];
-                let mut r = self.inst.extract(file).map_err(inno_error)?;
-                loop {
-                    if progress.cancelled() {
-                        return Err(Error::Cancelled);
-                    }
-                    let k = r
-                        .read(&mut buf)
-                        .map_err(|err| Error::Damaged(format!("{}: {err}", e.path)))?;
-                    if k == 0 {
-                        break;
-                    }
-                    w.write_all(&buf[..k])?;
-                    *done += k as u64;
-                    progress.report(*done, total);
-                }
+                let inst = self.reparse()?;
+                let mut r = inst.extract(&inst.files()[*index]).map_err(inno_error)?;
+                pump(&mut r, w, progress, done, total, &mut |_| {}, &|err| {
+                    Error::Damaged(format!("{}: {err}", e.path))
+                })?;
             }
         }
         Ok(())
     }
 
-    /// The bytes of installer file `index` as Inno stores them (for GOG, one zlib part).
-    fn part(&self, index: usize) -> Result<Box<dyn Read + '_>> {
-        use innospect::DataFlag;
-        let file = &self.inst.files()[index];
-        let loc = self
-            .inst
-            .file_location_for(file)
-            .ok_or_else(|| Error::Damaged("a part has no data".into()))?;
-        let plain = !loc.flags.contains(&DataFlag::ChunkCompressed)
-            && !loc.flags.contains(&DataFlag::ChunkEncrypted)
-            && !loc.flags.contains(&DataFlag::CallInstructionOptimized)
-            && loc.first_slice == loc.last_slice;
-        let setup1 = self.inst.offset_table().offset_setup1;
-        if setup1 == 0 {
-            return Err(external_slices());
-        }
-        if !plain {
-            let r = self.inst.extract(file).map_err(inno_error)?;
-            return Ok(Box::new(r));
-        }
-        let at = |n: u64| {
-            usize::try_from(n).map_err(|_| Error::Unsupported("the installer is too large".into()))
-        };
-        let chunk = at(setup1 + u64::from(loc.start_offset))?;
-        let truncated = || Error::Damaged("the installer is truncated".into());
-        if self.data.get(chunk..chunk + 4).ok_or_else(truncated)? != b"zlb\x1a" {
-            return Err(Error::Damaged("a data chunk is damaged".into()));
-        }
-        let body = chunk + 4;
-        let end = body + at(loc.chunk_compressed_size)?;
-        let start = body + at(loc.chunk_sub_offset)?;
-        let stop = start + at(loc.original_size)?;
-        if stop > end {
-            return Err(Error::Damaged("a data chunk is damaged".into()));
-        }
-        let bytes = self.data.get(start..stop).ok_or_else(truncated)?;
-        Ok(Box::new(bytes))
+    /// `innospect`'s view again, for the reads only it can do (it parsed once already).
+    fn reparse(&self) -> Result<innospect::InnoInstaller<'_>> {
+        innospect::InnoInstaller::from_bytes(&self.data).map_err(inno_error)
     }
+}
+
+/// Where installer file `index`'s stored bytes are (for GOG, one zlib part).
+fn locate(inst: &innospect::InnoInstaller, data: &[u8], index: usize) -> Stored {
+    use innospect::DataFlag;
+    let file = &inst.files()[index];
+    let Some(loc) = inst.file_location_for(file) else {
+        return Stored::Damaged("a part has no data: the installer may be damaged");
+    };
+    let setup1 = inst.offset_table().offset_setup1;
+    if setup1 == 0 {
+        return Stored::External;
+    }
+    let plain = !loc.flags.contains(&DataFlag::ChunkCompressed)
+        && !loc.flags.contains(&DataFlag::ChunkEncrypted)
+        && !loc.flags.contains(&DataFlag::CallInstructionOptimized)
+        && loc.first_slice == loc.last_slice;
+    if !plain {
+        return Stored::Inno;
+    }
+    let damaged = Stored::Damaged("a data chunk is damaged: the installer may be damaged");
+    let truncated = Stored::Damaged("the installer is truncated");
+    let at = |n: u64| usize::try_from(n).ok();
+    let (Some(chunk), Some(size), Some(sub), Some(len)) = (
+        at(setup1 + u64::from(loc.start_offset)),
+        at(loc.chunk_compressed_size),
+        at(loc.chunk_sub_offset),
+        at(loc.original_size),
+    ) else {
+        return damaged;
+    };
+    match data.get(chunk..chunk + 4) {
+        None => return truncated,
+        Some(m) if m != b"zlb\x1a" => return damaged,
+        Some(_) => {}
+    }
+    let body = chunk + 4;
+    let (start, stop, end) = (body + sub, body + sub + len, body + size);
+    if stop > end {
+        return damaged;
+    }
+    if stop > data.len() {
+        return truncated;
+    }
+    Stored::Slice(start, stop)
 }
 
 fn external_slices() -> Error {
@@ -285,7 +242,7 @@ fn inno_error(e: innospect::Error) -> Error {
 }
 
 /// GOG's game files, from the script hooks (none: not a GOG-hooked installer).
-fn gog_entries(inst: &innospect::InnoInstaller) -> Result<Vec<(Entry, Source)>> {
+fn gog_entries(inst: &innospect::InnoInstaller, data: &[u8]) -> Result<Vec<(Entry, Source)>> {
     let files = inst.files();
     let bad = |s: String| Error::Damaged(s);
     let mut out = Vec::new();
@@ -319,9 +276,14 @@ fn gog_entries(inst: &innospect::InnoInstaller) -> Result<Vec<(Entry, Source)>> 
             let size: u64 = after[2]
                 .parse()
                 .map_err(|_| bad(format!("{path}: unreadable part size")))?;
-            parts.push((i + k, after[0].clone(), size));
+            parts.push(Part {
+                index: i + k,
+                md5: after[0].clone(),
+                size,
+                at: locate(inst, data, i + k),
+            });
         }
-        let size = parts.iter().map(|p| p.2).sum();
+        let size = parts.iter().map(|p| p.size).sum();
         out.push((
             Entry {
                 path,
