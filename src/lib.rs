@@ -17,6 +17,7 @@ pub mod manifest;
 mod medium;
 mod scan;
 mod store;
+mod view;
 
 pub use hash::Digests;
 pub use manifest::Manifest;
@@ -25,6 +26,7 @@ pub use scan::{
     AlternativeStatus, Found, MatchedBy, Report, RoleStatus, SetStatus, Unrecognised, scan,
 };
 pub use store::Store;
+pub use view::{Located, View};
 
 use std::fmt;
 

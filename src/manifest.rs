@@ -117,6 +117,40 @@ pub struct Set {
     pub title: String,
     #[serde(rename = "alternative")]
     pub alternatives: Vec<Alternative>,
+    /// How the set's media appear as one tree ([`crate::View`]), earlier mounts shadowing
+    /// later ones. None: every role of the chosen alternative at the root, in role order.
+    #[serde(default, rename = "mount", skip_serializing_if = "Vec::is_empty")]
+    pub mounts: Vec<Mount>,
+}
+
+/// One medium in a set's view: a role's medium, or a known medium found anywhere (one
+/// nested in a role's medium, typically), shown from one of its folders at a path of the
+/// view.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mount {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub medium: Option<String>,
+    /// The folder of the medium shown (empty: its root).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from: String,
+    /// Where it appears in the view (empty: the root).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub at: String,
+    /// Folders the medium keeps under another name, tried before the view's own name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<Alias>,
+}
+
+/// View folder `at` (inside the mount's `at`) is the medium's folder `from` (inside the
+/// mount's `from`): one port's installed copy keeps the disc's `DATA/` as `CDATA/`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Alias {
+    pub at: String,
+    pub from: String,
 }
 
 /// One way to satisfy a set: every role that is not optional filled.
@@ -258,6 +292,23 @@ impl Manifest {
             }
             if s.alternatives.is_empty() {
                 return bad(format!("set {:?} has no alternatives", s.id));
+            }
+            for mount in &s.mounts {
+                let ok = match (&mount.role, &mount.medium) {
+                    (Some(r), None) => s
+                        .alternatives
+                        .iter()
+                        .flat_map(|a| &a.roles)
+                        .any(|x| &x.role == r),
+                    (None, Some(m)) => ids.contains(m.as_str()),
+                    _ => false,
+                };
+                if !ok {
+                    return bad(format!(
+                        "set {:?}: a mount must name one role of the set or one known medium",
+                        s.id
+                    ));
+                }
             }
             for r in s.alternatives.iter().flat_map(|a| &a.roles) {
                 if let Some(unknown) = r.media.iter().find(|id| !ids.contains(id.as_str())) {

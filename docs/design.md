@@ -82,8 +82,9 @@ private modules.
 
 Over the media: the game's `Manifest` (known media, sets), `scan(path, &manifest) ->
 Report`, and the `Store` (the game's data folder: quick `status()` from its index, full
-`verify()`, `import()` of media as they are) are built; views over a set of media are next
-(docs/manifest.md).
+`verify()`, `import()` of media as they are) and the `View` (a satisfied set's media as one
+tree: mounts, shadowing, folder aliases) are built (docs/manifest.md). Next: disc images,
+so a port can adopt the whole of it.
 
 ## Where it comes from
 

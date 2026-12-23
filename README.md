@@ -51,6 +51,8 @@ if !store.status()?.sets[0].satisfied() {
     // offer an import: the media are copied in as they are, checked, then swapped in
     store.import(&report, &[0], false, &mut uni_assets_extractor::Quiet)?;
 }
+let view = store.view("game")?; // the set's media as one tree, as the manifest mounts them
+let pal = view.read("DATA/PAL0-0.DAT")?;
 ```
 
 Command line:
@@ -61,6 +63,7 @@ Command line:
 - `uniextract scan <MANIFEST.toml> <PATH>`: what PATH holds, against the manifest
 - `uniextract status|verify <MANIFEST.toml> <STORE>`: what a game's data folder holds
 - `uniextract import <MANIFEST.toml> <STORE> <PATH> [--replace]`: copy PATH's usable media in
+- `uniextract view <MANIFEST.toml> <PATH> <SET> [<FILE>]`: a set's tree, or one file of it
 
 ## Tests
 

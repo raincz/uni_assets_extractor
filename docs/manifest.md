@@ -116,13 +116,27 @@ markers = ["LEVELS/LEVELS.DAT", "DATA/PAL0-0.DAT"]
 [[set]]
 id = "game"
 [[set.alternative]]                # in order of preference
-roles = [{ role = "cd", media = ["installer-gog", "cd-gog", "cd-retail"] }]
+roles = [
+  { role = "cd", media = ["installer-gog", "cd-gog", "cd-retail"] },
+  { role = "install", media = ["installed-copy"], optional = true },
+]
+
+[[set.mount]]                      # the view: earlier mounts shadow later ones
+role = "install"
+from = "GAME/NETHERW"              # a folder of the medium (default: its root)
+at = ""                            # where it shows in the view (default: the root)
+aliases = [{ at = "DATA", from = "CDATA" }]   # view DATA/… is CDATA/… here, tried first
+
+[[set.mount]]
+medium = "cd-gog"                  # a known medium found anywhere: nested in a role's
+                                   # medium (the installer's disc image) is preferred
 ```
 
 Verdicts: `"good"` (the default), `{ flawed = "…" }` (usable, tell the player),
 `{ unusable = "…" }` (known, never fills a role). A file without a `path` is found anywhere
-by size and hash. Roles can be `optional = true`. Views (the mounts of a set, step 4) are
-not in the format yet.
+by size and hash. Roles can be `optional = true`. A mount names one role or one known
+medium; a mount with nothing to show (an optional role left empty) is skipped. A set with
+no mounts shows every role of the chosen alternative at the root, in role order.
 
 Writing hashes by hand is not expected: `KnownMedium::describe(id, &medium)` (and
 `uniextract describe <MEDIUM> <ID>`) prints a medium as a manifest entry, its container as
@@ -162,8 +176,12 @@ that returns a verdict or nothing. Not built until a game needs it.
   status. A medium found nested inside another is stored as its outermost files under its
   own id; a game should import the outer medium when the manifest knows it. Naming the
   stored files (one port gives installers fixed names) waits until a game needs it.
-- `store.view(set) -> View`: `read(path)`, `open(path) -> impl Read`, `exists`, `list`,
-  and for disc images their audio tracks as PCM.
+- `store.view(set) -> View`, or `View::open(&manifest, &report, set)` over any scan
+  (built): the chosen alternative's media, mounted as the set says, as one tree.
+  `read(path)`, `extract(path, writer, progress)`, `exists`, `size`, `list()` (every path
+  once, under its view name), `locate(path)` (which medium and entry answers). Lookups
+  ignore case and slash style. Each mounted medium is opened from its outermost file
+  (`Found::open`). Later: a disc image's audio tracks as PCM.
 
 Which alternative to use when several are satisfied is the set's order of preference unless
 the game asks for another; combining pieces from several copies stays the game's.
@@ -175,6 +193,6 @@ the game asks for another; combining pieces from several copies stays the game's
    folder, heavy for a 400 MB disc image in an installer: revisit with M3).
 2. Manifest types, `scan` and the report. Done 2026-12-23.
 3. `Store`: index, status, verify, import. Done 2026-12-23.
-4. `View`: mounts, shadowing, aliases, case-insensitive lookup.
+4. `View`: mounts, shadowing, aliases, case-insensitive lookup. Done 2026-12-23.
 5. Disc images (roadmap M3) as further medium kinds; one port can adopt the whole API then,
    as both its games run from CD images. ADF and Atari ST (M5) for the other port.

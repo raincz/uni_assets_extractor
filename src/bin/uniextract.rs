@@ -6,6 +6,7 @@
 //!        uniextract scan <MANIFEST.toml> <PATH>
 //!        uniextract status|verify <MANIFEST.toml> <STORE>
 //!        uniextract import <MANIFEST.toml> <STORE> <PATH> [--replace]
+//!        uniextract view <MANIFEST.toml> <PATH> <SET> [<FILE>]
 //!
 //! MEDIUM: a GOG offline installer (`setup_*.exe`), another Inno installer, or a folder.
 //! `--in ENTRY` opens an entry of it as a medium in turn (an installer in a folder), and can
@@ -13,19 +14,22 @@
 //! game's maintainer to trim; `scan` reports what PATH holds against a manifest
 //! (docs/manifest.md). `status` and `verify` report what a game's data folder (STORE) holds,
 //! quickly or with every hash and checksum; `import` copies every usable medium PATH holds
-//! into STORE as it is (the outermost, when one holds another).
+//! into STORE as it is (the outermost, when one holds another). `view` lists set SET's files
+//! as one tree over what PATH holds (a store, or any candidate), with the medium each comes
+//! from, or writes FILE from it to standard output.
 
 use std::path::Path;
 use std::process::ExitCode;
 use uni_assets_extractor::manifest::KnownMedium;
-use uni_assets_extractor::{Manifest, MatchedBy, Medium, Progress, Report, Store};
+use uni_assets_extractor::{Manifest, MatchedBy, Medium, Progress, Report, Store, View};
 
 const USAGE: &str = "usage: uniextract list <MEDIUM> [--in <ENTRY>]...
        uniextract extract <MEDIUM> [--in <ENTRY>]... <DIR>
        uniextract describe <MEDIUM> [--in <ENTRY>]... <ID>
        uniextract scan <MANIFEST.toml> <PATH>
        uniextract status|verify <MANIFEST.toml> <STORE>
-       uniextract import <MANIFEST.toml> <STORE> <PATH> [--replace]";
+       uniextract import <MANIFEST.toml> <STORE> <PATH> [--replace]
+       uniextract view <MANIFEST.toml> <PATH> <SET> [<FILE>]";
 
 struct Dots {
     last: u64,
@@ -179,6 +183,29 @@ fn run(args: &[String]) -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
             eprintln!();
             print_report(&status);
+            return Ok(());
+        }
+        ("view", [manifest, path, set, file @ ..]) => {
+            let manifest = load(manifest)?;
+            let report = uni_assets_extractor::scan(Path::new(path), &manifest)
+                .map_err(|e| format!("{path}: {e}"))?;
+            let view = View::open(&manifest, &report, set).map_err(|e| format!("{path}: {e}"))?;
+            match file {
+                [] => {
+                    for (p, size) in view.list() {
+                        let from = view.locate(&p).map(|l| format!("{}: {}", l.medium, l.path));
+                        println!("{size:>12}  {p}  ({})", from.unwrap_or_default());
+                    }
+                }
+                [f] => {
+                    use std::io::Write;
+                    let mut out = std::io::stdout().lock();
+                    view.extract(f, &mut out, &mut uni_assets_extractor::Quiet)
+                        .map_err(|e| format!("{f}: {e}"))?;
+                    out.flush().map_err(|e| e.to_string())?;
+                }
+                _ => return Err(USAGE.into()),
+            }
             return Ok(());
         }
         _ => {}

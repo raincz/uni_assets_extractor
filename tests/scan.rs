@@ -19,6 +19,7 @@ fn set(id: &str, roles: &[(&str, &[&str])]) -> Set {
     Set {
         id: id.into(),
         title: String::new(),
+        mounts: Vec::new(),
         alternatives: vec![Alternative {
             roles: roles
                 .iter()

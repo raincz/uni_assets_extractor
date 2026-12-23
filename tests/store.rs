@@ -24,6 +24,7 @@ fn game(root: &Path) -> (PathBuf, Manifest) {
         sets: vec![Set {
             id: "game".into(),
             title: String::new(),
+            mounts: Vec::new(),
             alternatives: vec![Alternative {
                 roles: vec![Role {
                     role: "data".into(),

@@ -239,6 +239,13 @@ impl Store {
         self.status()
     }
 
+    /// The files of set `set` as one tree, from what the store holds now (see
+    /// [`View::open`]). Fails when the store does not satisfy the set.
+    pub fn view(&mut self, set: &str) -> Result<crate::View> {
+        let report = self.status()?;
+        crate::View::open(&self.manifest, &report, set)
+    }
+
     /// The staged copy must be recognised as the same medium, the same way.
     fn reads_back(&self, f: &Found, staging: &Path) -> Result<()> {
         let mut meter = Meter {
