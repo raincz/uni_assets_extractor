@@ -1,0 +1,89 @@
+# Design
+
+## What it is for
+
+Game ports keep having to ingest the player's original media, and each one has re-solved
+the same problems: GOG's Inno installers (the files hidden under hash names in zlib parts),
+optical disc images, Amiga and Atari disk images and their packers. This crate is where that
+work goes once, so a new port takes it and starts on the game itself.
+
+The rule it serves: **the player hands over what they bought, as it came.** A GOG installer
+is ingested as the EXE, a CD as its image; nobody is asked to install, mount or convert
+anything first.
+
+## Principles
+
+- **No game knowledge.** It returns files by install-relative name. Which files a game keeps,
+  and what they mean, is the caller's.
+- **Identification is a hook.** Telling a game or a release apart (good dump, flawed dump,
+  unknown) works from hashes the game supplies; the crate offers the hashing and the lookup,
+  not a database.
+- **Readers are an implementation detail.** Games see this crate's API only, never the
+  third-party crates behind it. A reader can be a facade over another crate, a patched or
+  upstreamed fork, or our own code, and change from one to another without games noticing.
+- **Pure Rust, in process.** No external tools, any platform. Dependencies are small and
+  widely used.
+- **Verify everything the medium can verify.** GOG records an MD5 per part and per file,
+  Inno its own checksums, disc images their EDC. A damaged download is reported in words a
+  player understands (`Error::Damaged`), never imported silently.
+- **Streaming for large media.** Installers and disc images run to gigabytes: extraction
+  streams to a writer with byte progress and cancellation (`Progress`). Reading a whole
+  medium into memory is fine for parsing indexes, not as the only way to get at the data.
+- **Errors for players.** Error texts describe the player's file ("the installer may be
+  damaged", "keeps its data in separate setup-N.bin files"), not the reader's internals.
+
+## The original medium is what a game keeps
+
+A game stores the player's media **as bought**: the GOG EXE (with its `.bin` slices), the
+disc image, the set of ADF or `.st` files. It never stores an unpacked copy as its game data.
+Unpacking on import loses the thing that can be checked against a known release, and ties the
+game's data folder to one reader's output. Files are read out of the medium when the game
+needs them, through this crate.
+
+Accepted kinds of media: a GOG installer, an unpacked or installed folder (a retail disc's
+files or an old install, checked as its own known file set), disc images, Amiga ADF sets
+(several disks), Atari ST disks. Media can nest: a CD image inside an installer is a medium
+in turn.
+
+## Games declare what they need
+
+A game describes its media as data, not as code: a manifest (or the same thing built in
+code) listing the known releases and their pieces, each piece identified by its content
+hashes, never by file name. For each piece the manifest says what it is (game, platform,
+release, disk role) and how good it is (good dump, known flaw, unusable). From that the
+crate offers:
+
+- **Validation of a candidate**: the player points at a file or folder; the crate opens it,
+  finds the media in it (nested ones too) and says which known pieces it holds, which are
+  damaged, and what is still missing.
+- **Presence and integrity**: at startup, "do we have a usable set in the data folder?",
+  answered from the manifest and the stored media, with the checks the media themselves
+  carry (GOG MD5s, disc EDC) as well as the manifest's hashes.
+- **Unified access**: once a set is accepted, files are read by name through one interface,
+  whatever medium holds them.
+
+So a game's importer becomes: ask the crate whether the set is complete; if not, validate
+what the player offers and copy accepted media in as they are, or tell the player what is
+needed. Combining pieces from several copies (one disk from here, one from there) stays the
+game's decision; the crate reports, the game chooses.
+
+The interface will change as the two ports adopt it. It is expected to settle once both use
+it for everything, not before.
+
+## The shape of the API
+
+Today, per medium: `gog::Installer::parse(&bytes)` → `entries()`, `entry(path)`,
+`product_id()`, `read(path)`, `extract(path, writer, progress)`, `extract_all(dir, keep,
+progress)`.
+
+Planned, over all media (roadmap M4): one entry point that takes a path (an EXE with or
+without its `.bin` files, a `.cue`, `.ccd`, `.iso`, `.adf`, `.st`, or an installed folder)
+and returns a `Medium`: what kind it is, its files as a virtual tree, nested media opened in
+turn (a disc image inside an installer is itself a medium), and the hashes for
+identification.
+
+## Where it comes from
+
+The GOG reader merges two working ports' readers, which had converged on the same code;
+one added streaming, progress, cancellation and the product id. Their disc-image, ISO 9660,
+Red Book, ADF, Atari ST and packer code is the material for the later milestones.

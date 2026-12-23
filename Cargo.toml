@@ -1,0 +1,18 @@
+[package]
+name = "uni_assets_extractor"
+version = "0.1.0"
+edition = "2024"
+description = "Read the files out of retail game media: GOG installers straight from the EXE, disc images, and (later) Amiga and Atari ST disks"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+# Inno Setup structures (headers, file and data entries, script hooks). GOG's own
+# file parts and their checksums are handled here (src/gog.rs).
+innospect = "0.2.0"
+flate2 = "1"
+md-5 = "0.11"
+
+[[bin]]
+name = "uniextract"
+path = "src/bin/uniextract.rs"

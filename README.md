@@ -1,0 +1,54 @@
+# UniAssetExtractor
+
+Read the files out of retail game media, in Rust, with no game knowledge.
+
+A game port (a modern rebuild of an old game that needs the player's original data) gives
+it what the player owns and gets back the files by name:
+
+- **GOG offline installers** read straight from the `setup_*.exe`. The player never runs the
+  installer: no Windows, no Wine, no `innoextract`.
+- **Disc images** (planned): CloneCD (`.ccd/.img/.sub`), CUE/BIN, ISO 9660, Red Book audio
+  tracks. GOG itself ships some games as a disc image inside the installer.
+- **Amiga and Atari ST disks** (planned): ADF and `.st` images, the common packers.
+
+What the files mean is the game's business. Telling which game or release a medium is
+belongs to the game too, through hashes it supplies (planned).
+
+## Status
+
+| Medium | State |
+|---|---|
+| GOG installer, single EXE | works: every part and file MD5-checked, streaming, progress and cancel |
+| GOG installer + `setup-N.bin` | not yet (milestone M2) |
+| Plain Inno installer (no GOG hooks) | listed and extracted through `innospect`, untested |
+| Disc images, Amiga, Atari ST | planned |
+
+## Use
+
+```rust
+let data = std::fs::read("setup_game_1.0_(12345).exe")?;
+let inst = uni_assets_extractor::gog::Installer::parse(&data)?;
+println!("GOG product {:?}", inst.product_id());
+for e in inst.entries() {
+    println!("{} ({} bytes)", e.path, e.size);
+}
+let exe = inst.read("GAME/GAME.EXE")?;
+```
+
+Command line: `uniextract list <MEDIUM>`, `uniextract extract <MEDIUM> <DIR>`.
+
+## Tests
+
+`cargo test`. The tests against real media read them from the folder named by
+`UNI_ASSETS_SAMPLES` and skip what is missing; retail media is never committed.
+
+## Docs
+
+- [docs/design.md](docs/design.md): what it is for, the principles, the API's shape.
+- [docs/manifest.md](docs/manifest.md): draft of the manifest and media API (games declare their media).
+- [docs/formats.md](docs/formats.md): the media formats as this crate reads them.
+- [docs/roadmap.md](docs/roadmap.md): milestones and open decisions.
+
+## Licence
+
+GPL-3.0-or-later; see [LICENSE](LICENSE).
