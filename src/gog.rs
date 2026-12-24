@@ -349,7 +349,11 @@ fn gog_entries(inst: &innospect::InnoInstaller, data: &[u8]) -> Result<Vec<(Entr
 }
 
 /// A plain installer's files under `{app}`, by their destination.
+/// A plain installer's files under `{app}`. One file listed twice with the same data (GOG's
+/// plain installers repeat some, under the same conditions) is offered once; the same path
+/// with other data (a variant an install would choose by condition) is kept twice.
 fn plain_entries(inst: &innospect::InnoInstaller) -> Vec<(Entry, Source)> {
+    let mut seen = std::collections::HashSet::new();
     inst.files()
         .iter()
         .enumerate()
@@ -359,6 +363,9 @@ fn plain_entries(inst: &innospect::InnoInstaller) -> Vec<(Entry, Source)> {
                 .strip_prefix("{app}/")
                 .or_else(|| dest.strip_prefix("{app}"))?;
             let path = safe_rel(rel)?;
+            if !seen.insert((path.to_ascii_lowercase(), f.location_index)) {
+                return None;
+            }
             let size = inst.file_location_for(f).map_or(0, |l| l.original_size);
             Some((
                 Entry {

@@ -77,3 +77,20 @@ fn installer_nested_in_a_folder() {
     let backslashed = deep.path.replace('/', "\\").to_lowercase();
     assert_eq!(nested.entry(&backslashed), Some(deep));
 }
+
+/// A plain Inno installer (Wizardry 7's lists some files twice, same data, same conditions)
+/// offers each file once.
+#[test]
+fn plain_installer_lists_each_file_once() {
+    let Some(path) = sample("setup_wizardry7_2.2.0.17.exe") else {
+        eprintln!("skipped: no Wizardry 7 installer in UNI_ASSETS_SAMPLES");
+        return;
+    };
+    let m = Medium::open(&path).unwrap();
+    let mut paths: Vec<String> = m.entries().iter().map(|e| e.path.to_lowercase()).collect();
+    let n = paths.len();
+    paths.sort();
+    paths.dedup();
+    assert_eq!(paths.len(), n, "a path listed twice");
+    assert!(m.entry("CDDATA.INI").is_some());
+}
