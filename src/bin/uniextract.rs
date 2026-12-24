@@ -39,7 +39,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use uni_assets_extractor::manifest::{self, DescribeOptions, DraftOptions, KnownMedium};
 use uni_assets_extractor::{
-    Kind, Manifest, MatchedBy, Medium, Progress, Quiet, Report, Store, View,
+    Encoding, Kind, Manifest, MatchedBy, Medium, Progress, Quiet, Report, Store, View,
 };
 
 const USAGE: &str = "usage: uniextract info|tree|list <MEDIUM>
@@ -166,7 +166,11 @@ fn info(m: &Medium) -> Result<(), String> {
     if !tracks.is_empty() {
         println!("  tracks:");
         for t in tracks {
-            let kind = if t.audio { "audio" } else { "data" };
+            let kind = match (t.audio, t.encoding) {
+                (false, _) => "data",
+                (true, Encoding::Ogg) => "ogg",
+                (true, _) => "audio",
+            };
             let secs = t.sectors as f64 / 75.0;
             println!(
                 "    {:>2}  {kind:<5}  {:>7} sectors  {:>3}:{:04.1}",

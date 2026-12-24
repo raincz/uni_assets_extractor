@@ -96,7 +96,8 @@ pub struct Variant {
 /// One hash check: what it covers, optionally which bytes of it, and at least one hash.
 ///
 /// What it covers, one of: an entry by `path` (case and slash style ignored); any entry of
-/// `size` bytes (no path); a disc's `track` (its raw sectors: for audio, the PCM); a disk's
+/// `size` bytes (no path); a disc's `track` (what reading it gives: its raw sectors, for Red Book audio
+/// the PCM, or the Ogg file an audio track is kept in); a disk's
 /// raw `image` (an Amiga or floppy disk with no file system the crate reads). `range`
 /// (offset, length) hashes only those bytes of it: the parts a game uses, where the rest may
 /// differ between good copies. `size`, when given, is the size of the whole thing covered.
@@ -314,7 +315,7 @@ impl KnownMedium {
                 let d = m.digest_part(crate::medium::Part::Track(t.number), None, &mut meter)?;
                 files.push(FileCheck {
                     track: Some(t.number),
-                    size: Some(t.sectors * 2352),
+                    size: Some(t.bytes),
                     md5: Some(d.md5),
                     sha256: Some(d.sha256),
                     ..Default::default()

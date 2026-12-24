@@ -311,3 +311,51 @@ pub fn fat12(files: &[(&str, &[u8])]) -> Vec<u8> {
     }
     img
 }
+
+// ---- Ogg ----
+
+fn ogg_crc(p: &[u8]) -> u32 {
+    let mut crc = 0u32;
+    for &b in p {
+        crc ^= u32::from(b) << 24;
+        for _ in 0..8 {
+            crc = if crc & 0x8000_0000 != 0 {
+                (crc << 1) ^ 0x04C1_1DB7
+            } else {
+                crc << 1
+            };
+        }
+    }
+    crc
+}
+
+/// One Ogg page holding `body` (under 255 × 255 bytes), its CRC set.
+pub fn ogg_page(granule: i64, sequence: u32, body: &[u8]) -> Vec<u8> {
+    let mut segs = vec![255u8; body.len() / 255];
+    segs.push((body.len() % 255) as u8);
+    let mut p = b"OggS\0\0".to_vec();
+    p.extend(granule.to_le_bytes());
+    p.extend(7u32.to_le_bytes());
+    p.extend(sequence.to_le_bytes());
+    p.extend([0; 4]);
+    p.push(segs.len() as u8);
+    p.extend(&segs);
+    p.extend(body);
+    let crc = ogg_crc(&p);
+    p[22..26].copy_from_slice(&crc.to_le_bytes());
+    p
+}
+
+/// An Ogg Vorbis file as far as its framing goes (not decodable audio): a stereo 44,100 Hz
+/// identification header, then pages up to `samples`.
+pub fn ogg_vorbis(samples: i64) -> Vec<u8> {
+    let mut id = b"\x01vorbis".to_vec();
+    id.extend(0u32.to_le_bytes());
+    id.push(2);
+    id.extend(44100u32.to_le_bytes());
+    id.extend([0; 14]);
+    let mut out = ogg_page(0, 0, &id);
+    out.extend(ogg_page(samples / 2, 1, &[0x55; 3000]));
+    out.extend(ogg_page(samples, 2, &[0xAA; 1200]));
+    out
+}

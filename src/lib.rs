@@ -21,12 +21,13 @@ mod gog;
 mod hash;
 pub mod manifest;
 mod medium;
+mod ogg;
 pub mod pack;
 mod scan;
 mod store;
 mod view;
 
-pub use disc::Track;
+pub use disc::{Encoding, Track};
 pub use hash::Digests;
 pub use manifest::Manifest;
 pub use medium::{Kind, Medium};

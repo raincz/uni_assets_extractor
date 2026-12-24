@@ -33,6 +33,13 @@ anything first.
 - **Streaming for large media.** Installers and disc images run to gigabytes: extraction
   streams to a writer with byte progress and cancellation (`Progress`). Reading a whole
   medium into memory is fine for parsing indexes, not as the only way to get at the data.
+- **The data as stored.** What a medium keeps encoded for the game (an Ogg audio track, a
+  game's own packed images or sounds) is handed over as it is, with what it takes to use it
+  (its encoding, its length), never decoded here: a game seldom keeps assets raw, and
+  decoding here only for the engine to compress again would lose quality. The engine decodes
+  and recodes as it sees fit. Undoing the layers a game never saw (an installer's zlib parts
+  and LZMA chunks, a disc's sector framing) is still this crate's: that is reaching the data,
+  not changing it.
 - **Errors for players.** Error texts describe the player's file ("the installer may be
   damaged", "keeps its data in separate setup-N.bin files"), not the reader's internals.
 

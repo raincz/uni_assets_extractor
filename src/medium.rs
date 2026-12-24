@@ -315,15 +315,17 @@ impl Medium {
         }
     }
 
-    /// One track's sectors, whole, into memory: for an audio track, 16-bit little-endian
-    /// stereo PCM at 44,100 Hz.
+    /// One track, whole, into memory, as [`Track::encoding`] says: its sectors (for Red Book
+    /// audio, 16-bit little-endian stereo PCM at 44,100 Hz), or the Ogg Vorbis file an audio
+    /// track is kept in, as stored.
     pub fn read_track(&self, number: u32) -> Result<Vec<u8>> {
         let mut out = Vec::new();
         self.extract_track(number, &mut out, &mut Quiet)?;
         Ok(out)
     }
 
-    /// One track's sectors streamed into `w`, with byte progress. Returns the size.
+    /// One track streamed into `w` (as [`Medium::read_track`]), with byte progress. Returns
+    /// the size.
     pub fn extract_track(
         &self,
         number: u32,

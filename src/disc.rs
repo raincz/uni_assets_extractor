@@ -11,9 +11,18 @@
 //! A track runs from its `INDEX 01` to the next track's `INDEX 00` (a pregap stored in the
 //! file) or `INDEX 01`, the last of a file to the file's end. `PREGAP` is silence not stored.
 //!
+//! **Audio in files.** A cue sheet may give an audio track its own compressed file
+//! (`FILE "Music\Track02.OGG" MP3`: GOG's releases, for DOSBox; the keyword says little, the
+//! file's own bytes say what it is). Such a track is handed over as the file it is, not
+//! decoded: [`Encoding::Ogg`] (Ogg Vorbis, the one format a served game has needed). Its
+//! length in sectors comes from the file (its last page's sample count), so a game can still
+//! time it as CD audio. `FILE` paths keep their folders, relative to the sheet; a path not
+//! found there is looked for beside the sheet by its name alone.
+//!
 //! **Checks.** Every raw Mode 1 sector read carries an EDC (a CRC-32 over sync, header and
 //! data); a mismatch is reported as damage. Some converters write the field as zero: those
-//! sectors are not checked.
+//! sectors are not checked. Every page of an Ogg track carries a CRC-32, checked as it is
+//! read.
 //!
 //! Merged from two working ports' readers (ISO 9660 cooked or raw, the cue semantics and the
 //! Red Book track ranges).
@@ -37,10 +46,27 @@ pub(crate) const SHEET_MAX: u64 = 64 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Track {
     pub number: u32,
-    /// Red Book audio (its sectors are 16-bit little-endian stereo PCM at 44,100 Hz).
+    /// An audio track (else data).
     pub audio: bool,
-    /// Its length in sectors (2,352 bytes each for audio).
+    /// Its length in sectors (2,352 bytes each for Red Book audio); for audio in a file, its
+    /// playing time in sectors (75 a second), rounded up.
     pub sectors: u64,
+    /// How its bytes are stored, and so what reading it gives.
+    pub encoding: Encoding,
+    /// How many bytes reading it gives (`Medium::read_track`).
+    pub bytes: u64,
+}
+
+/// How a track's bytes are stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Encoding {
+    /// Sectors in the image: for audio, Red Book (16-bit little-endian stereo PCM at 44,100
+    /// Hz), read as it is.
+    Sectors,
+    /// An Ogg Vorbis file the cue sheet names, read as the file it is (every page's CRC
+    /// checked); decoding it is the game's.
+    Ogg,
 }
 
 /// Where a disc's bytes are.
@@ -155,6 +181,45 @@ impl Place<'_> {
         })
     }
 
+    /// The file a sheet names, as it is really called here (a path relative to the sheet,
+    /// case ignored): the path as given, else its name alone beside the sheet.
+    fn resolve(&self, name: &str) -> Option<String> {
+        let base = name.rsplit('/').next().unwrap_or(name);
+        [name, base].into_iter().find_map(|n| self.lookup(n))
+    }
+
+    fn lookup(&self, rel: &str) -> Option<String> {
+        match self {
+            Place::Dir(dir) => {
+                // One folder level at a time, each name matched ignoring case.
+                let mut real = Vec::new();
+                let mut at = dir.to_path_buf();
+                let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty()).collect();
+                for (k, part) in parts.iter().enumerate() {
+                    let name = std::fs::read_dir(&at)
+                        .ok()?
+                        .flatten()
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                        .find(|n| n.eq_ignore_ascii_case(part))?;
+                    at.push(&name);
+                    real.push(name);
+                    if k + 1 == parts.len() && !at.is_file() {
+                        return None;
+                    }
+                }
+                (!real.is_empty()).then(|| real.join("/"))
+            }
+            Place::Within(m, dir) => {
+                let path = &m.entry(&self.path(rel))?.path;
+                Some(match dir.is_empty() {
+                    true => path.clone(),
+                    false => path.get(dir.len() + 1..)?.to_owned(),
+                })
+            }
+            Place::Alone(own, _) => own.eq_ignore_ascii_case(rel).then(|| (*own).to_owned()),
+        }
+    }
+
     fn path(&self, name: &str) -> String {
         match self {
             Place::Dir(dir) => dir.join(name).display().to_string(),
@@ -222,7 +287,10 @@ struct SheetTrack {
 
 #[derive(Debug, Clone)]
 struct SheetFile {
+    /// As the sheet names it: slashes forward, folders kept.
     name: String,
+    /// Audio in a file of its own (any `FILE` type but `BINARY`), not sectors of an image.
+    audio: bool,
     tracks: Vec<SheetTrack>,
 }
 
@@ -293,18 +361,14 @@ fn parse_cue(text: &str) -> std::result::Result<Sheet, String> {
                         (w.next().unwrap_or("").to_owned(), w.next().unwrap_or(""))
                     }
                 };
-                if !kind.eq_ignore_ascii_case("BINARY") {
-                    return Err(format!(
-                        "{name}: only BINARY image files are read, not {kind}"
-                    ));
+                // Big-endian sectors; anything else but BINARY is audio in its own file
+                // (WAVE, AIFF, MP3; what it really is, its bytes say).
+                if kind.eq_ignore_ascii_case("MOTOROLA") {
+                    return Err(format!("{name}: MOTOROLA image files are not read"));
                 }
                 files.push(SheetFile {
-                    name: name
-                        .replace('\\', "/")
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or("")
-                        .to_owned(),
+                    name: name.replace('\\', "/").trim_start_matches("./").to_owned(),
+                    audio: !kind.eq_ignore_ascii_case("BINARY"),
                     tracks: Vec::new(),
                 });
             }
@@ -423,6 +487,7 @@ fn parse_ccd(image: &str, text: &str) -> std::result::Result<Sheet, String> {
     finish(
         vec![SheetFile {
             name: image.to_owned(),
+            audio: false,
             tracks,
         }],
         false,
@@ -481,10 +546,6 @@ pub(crate) struct Disc {
     details: Vec<(&'static str, String)>,
 }
 
-fn find<'a>(list: &'a [(String, u64)], name: &str) -> Option<&'a (String, u64)> {
-    list.iter().find(|(n, _)| n.eq_ignore_ascii_case(name))
-}
-
 fn stem(name: &str) -> &str {
     name.rsplit_once('.').map_or(name, |(s, _)| s)
 }
@@ -495,15 +556,14 @@ impl Disc {
         let text = String::from_utf8_lossy(&place.read(sheet)?).into_owned();
         let parsed = parse_sheet(sheet, &text)
             .map_err(|e| Error::Damaged(format!("{}: {e}", place.path(sheet))))?;
-        let list = place.list()?;
         let first = &parsed.files[0].name;
-        let Some((image, _)) = find(&list, first) else {
+        let Some(image) = place.resolve(first) else {
             return Err(Error::Incomplete(format!(
                 "{} names {first}, which is not beside it",
                 place.path(sheet)
             )));
         };
-        Disc::open_image(place, image)
+        Disc::open_image(place, &image)
     }
 
     /// The disc an image file belongs to, with the sheets beside it that name it.
@@ -524,11 +584,11 @@ impl Disc {
             let Ok(sheet) = parse_sheet(name, &String::from_utf8_lossy(&bytes)) else {
                 continue;
             };
-            if sheet
-                .files
-                .iter()
-                .any(|f| f.name.eq_ignore_ascii_case(image))
-            {
+            if sheet.files.iter().any(|f| {
+                place
+                    .resolve(&f.name)
+                    .is_some_and(|r| r.eq_ignore_ascii_case(image))
+            }) {
                 sheets.push((name.clone(), bytes, sheet));
             }
         }
@@ -544,25 +604,27 @@ impl Disc {
         let mut images = Vec::new();
         let mut pieces = Vec::new();
         let mut on_disk = Vec::new();
+        let mut reals = Vec::new();
         for name in &names {
-            let Some((real, _)) = find(&list, name) else {
+            let Some(real) = place.resolve(name) else {
                 return Err(Error::Incomplete(format!(
                     "the disc's cue sheet names {name}, which is not beside it"
                 )));
             };
-            let src = place.source(real)?;
+            let src = place.source(&real)?;
             images.push(src.clone());
             pieces.push((real.clone(), src));
-            on_disk.extend(place.on_disk(real));
+            on_disk.extend(place.on_disk(&real));
+            reals.push(real);
         }
         for (name, bytes, _) in &sheets {
             pieces.push((name.clone(), Source::Bytes(Blob::new(bytes.clone()))));
             on_disk.extend(place.on_disk(name));
         }
-        for name in &names {
-            if let Some((sub, _)) = find(&list, &format!("{}.sub", stem(name))) {
-                pieces.push((sub.clone(), place.source(sub)?));
-                on_disk.extend(place.on_disk(sub));
+        for name in &reals {
+            if let Some(sub) = place.lookup(&format!("{}.sub", stem(name))) {
+                pieces.push((sub.clone(), place.source(&sub)?));
+                on_disk.extend(place.on_disk(&sub));
             }
         }
         let runs = match &layout {
@@ -589,6 +651,13 @@ impl Disc {
             "tracks",
             format!("{} data, {audio} audio", runs.len() - audio),
         ));
+        let ogg = runs
+            .iter()
+            .filter(|r| r.track.encoding == Encoding::Ogg)
+            .count();
+        if ogg > 0 {
+            details.push(("audio files", format!("{ogg} tracks in Ogg Vorbis files")));
+        }
         let mut disc = Disc {
             tracks: runs.iter().map(|r| r.track).collect(),
             data: runs.iter().position(|r| r.mode != Mode::Audio),
@@ -651,7 +720,7 @@ impl Disc {
         )
     }
 
-    /// Track `number`'s sectors, whole (raw for audio: PCM).
+    /// Track `number`, whole: its sectors (raw for audio: PCM), or the audio file it is.
     pub fn extract_track(
         &self,
         number: u32,
@@ -663,11 +732,54 @@ impl Disc {
             .iter()
             .find(|r| r.track.number == number)
             .ok_or_else(|| Error::NotFound(format!("track {number}")))?;
-        let bytes = run.track.sectors * run.mode.sector() as u64;
+        let bytes = run.track.bytes;
         let mut done = 0;
         let label = format!("track {number}");
-        self.copy(run, 0, bytes, false, &label, w, progress, &mut done, bytes)?;
+        match run.track.encoding {
+            Encoding::Sectors => {
+                self.copy(run, 0, bytes, false, &label, w, progress, &mut done, bytes)?
+            }
+            Encoding::Ogg => self.copy_pages(run, &label, w, progress, &mut done)?,
+        }
         Ok(done)
+    }
+
+    /// An Ogg track's file, page by page, every page's CRC checked.
+    fn copy_pages(
+        &self,
+        run: &Run,
+        label: &str,
+        w: &mut dyn Write,
+        progress: &mut dyn Progress,
+        done: &mut u64,
+    ) -> Result<()> {
+        let src = &self.images[run.file];
+        let len = src.len();
+        let damaged =
+            |at: u64| Error::Damaged(format!("{label}: the Ogg file is damaged at byte {at}"));
+        let mut buf = vec![0u8; crate::ogg::PAGE_MAX];
+        let mut at = 0u64;
+        while at < len {
+            if progress.cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let head = (len - at).min(27 + 255) as usize;
+            src.read_at(at, &mut buf[..head])?;
+            let (hl, bl) = crate::ogg::page(&buf[..head]).ok_or_else(|| damaged(at))?;
+            let whole = hl + bl;
+            if at + whole as u64 > len {
+                return Err(damaged(at));
+            }
+            src.read_at(at, &mut buf[..whole])?;
+            if !crate::ogg::crc_ok(&buf[..whole]) {
+                return Err(damaged(at));
+            }
+            w.write_all(&buf[..whole])?;
+            at += whole as u64;
+            *done += whole as u64;
+            progress.report(*done, len);
+        }
+        Ok(())
     }
 
     /// Copy `len` bytes from sector `first` of a run: user data only when `user`, else the
@@ -830,6 +942,10 @@ fn describe_mode(mode: Mode) -> String {
 fn runs_from(sheet: &Sheet, images: &[Source]) -> Result<Vec<Run>> {
     let mut runs = Vec::new();
     for (fi, f) in sheet.files.iter().enumerate() {
+        if f.audio {
+            runs.push(file_run(f, fi, &images[fi])?);
+            continue;
+        }
         let Some(first) = f.tracks.first() else {
             continue;
         };
@@ -851,6 +967,8 @@ fn runs_from(sheet: &Sheet, images: &[Source]) -> Result<Vec<Run>> {
                     number: t.number,
                     audio: t.mode == Mode::Audio,
                     sectors: end - t.index1,
+                    encoding: Encoding::Sectors,
+                    bytes: (end - t.index1) * sector,
                 },
                 file: fi,
                 start: t.index1,
@@ -859,6 +977,52 @@ fn runs_from(sheet: &Sheet, images: &[Source]) -> Result<Vec<Run>> {
         }
     }
     Ok(runs)
+}
+
+/// An audio track in a file of its own: one track from the file's start, an Ogg Vorbis file
+/// (the one kind read), its length from its last page.
+fn file_run(f: &SheetFile, fi: usize, src: &Source) -> Result<Run> {
+    let [t] = &f.tracks[..] else {
+        return Err(Error::Damaged(format!(
+            "{}: an audio file holds one track, the sheet gives it {}",
+            f.name,
+            f.tracks.len()
+        )));
+    };
+    if t.mode != Mode::Audio || t.index1 != 0 {
+        return Err(Error::Damaged(format!(
+            "{}: track {} must be audio from the file's start",
+            f.name, t.number
+        )));
+    }
+    let len = src.len();
+    let mut head = vec![0u8; len.min(4096) as usize];
+    src.read_at(0, &mut head)?;
+    if !crate::ogg::looks_like(&head) {
+        return Err(Error::Unsupported(format!(
+            "{}: only Ogg Vorbis audio files are read",
+            f.name
+        )));
+    }
+    let rate = crate::ogg::vorbis_rate(&head)
+        .map_err(|e| Error::Unsupported(format!("{}: {e}", f.name)))?;
+    let take = len.min(crate::ogg::PAGE_MAX as u64);
+    let mut tail = vec![0u8; take as usize];
+    src.read_at(len - take, &mut tail)?;
+    let samples = crate::ogg::last_granule(&tail)
+        .ok_or_else(|| Error::Damaged(format!("{}: the Ogg file is truncated", f.name)))?;
+    Ok(Run {
+        track: Track {
+            number: t.number,
+            audio: true,
+            sectors: (samples * 75).div_ceil(u64::from(rate)),
+            encoding: Encoding::Ogg,
+            bytes: len,
+        },
+        file: fi,
+        start: 0,
+        mode: Mode::Audio,
+    })
 }
 
 /// An image with no sheet: one data track, raw (by its sync pattern) or cooked.
@@ -890,6 +1054,8 @@ fn lone_run(image: &Source) -> Result<Run> {
             number: 1,
             audio: false,
             sectors: image.len() / mode.sector() as u64,
+            encoding: Encoding::Sectors,
+            bytes: image.len() / mode.sector() as u64 * mode.sector() as u64,
         },
         file: 0,
         start: 0,
@@ -986,7 +1152,18 @@ mod tests {
         assert_eq!(s.files[0].tracks[1].index0, Some((18 * 60 + 57) * 75 + 63));
         assert!(looks_like_sheet(gog.as_bytes()) && looks_like_sheet(retail.as_bytes()));
         assert!(!looks_like_sheet(b"MZ\x90\x00"));
-        assert!(parse_cue("FILE \"x.wav\" WAVE\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n").is_err());
+        // Any type but BINARY is audio in a file of its own (its bytes say which kind);
+        // MOTOROLA (big-endian sectors) is not read.
+        let wav =
+            parse_cue("FILE \"Music\\x.wav\" WAVE\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n").unwrap();
+        assert_eq!(
+            (wav.files[0].name.as_str(), wav.files[0].audio),
+            ("Music/x.wav", true)
+        );
+        assert!(!s.files[0].audio);
+        assert!(
+            parse_cue("FILE \"x.bin\" MOTOROLA\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n").is_err()
+        );
     }
 
     #[test]

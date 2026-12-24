@@ -153,8 +153,8 @@ their names, as they name each other. Naming a `store.folder` puts a single-file
 that folder too.
 
 Partial content: a check covers one thing, and optionally only some bytes of it. The thing
-is an entry by `path`, any entry of a `size` (no path), a disc's `track` (its raw sectors:
-for audio, the PCM) or a disk's raw `image` (an Amiga or floppy disk with no file system the
+is an entry by `path`, any entry of a `size` (no path), a disc's `track` (what reading it gives:
+its raw sectors, for Red Book audio the PCM, or the Ogg file an audio track is kept in) or a disk's raw `image` (an Amiga or floppy disk with no file system the
 crate reads). `range = [offset, length]` hashes only those bytes, for the parts a game uses
 where the rest may differ between good copies: the unused tail of fixed-size slots, a
 damaged stretch of one rip, the blocks a game's own loader reads. Still hashes, never

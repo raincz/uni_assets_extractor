@@ -212,9 +212,16 @@ impl Store {
                 .manifest
                 .medium(&f.id)
                 .ok_or_else(|| Error::Manifest(format!("no medium {:?}", f.id)))?;
+            // Files keep their place relative to the first (a disc's audio files in a
+            // folder beside its cue sheet); a folder medium, its own tree.
+            let base = f.files.first().and_then(|p| p.parent());
             let mut copies = Vec::new();
             for p in &f.files {
-                collect(p, Path::new(""), &mut copies)?;
+                let rel = match base.and_then(|b| p.strip_prefix(b).ok()) {
+                    Some(rel) if p.is_file() => rel,
+                    _ => Path::new(""),
+                };
+                collect(p, rel, &mut copies)?;
             }
             let (dest, flat) = place(&self.dir, km, f)?;
             if let Some(name) = &km.store.file {

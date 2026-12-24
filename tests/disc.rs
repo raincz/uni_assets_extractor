@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 use uni_assets_extractor::manifest::KnownMedium;
-use uni_assets_extractor::{Error, Kind, Manifest, Medium, scan};
+use uni_assets_extractor::{Encoding, Error, Kind, Manifest, Medium, Quiet, Store, scan};
 
 fn fresh(name: &str) -> PathBuf {
     let p = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -15,7 +15,7 @@ fn fresh(name: &str) -> PathBuf {
 }
 
 mod common;
-use common::{HELLO, cooked_iso, made_disc};
+use common::{HELLO, cooked_iso, made_disc, ogg_vorbis, raw};
 
 /// Opened by its cue sheet or its data image, the disc is the same: both images and the
 /// sheet as its files, the data track's files, the audio track without its pregap.
@@ -174,4 +174,124 @@ fn real_disc_nested_in_the_installer() {
     assert_eq!(nested.tracks(), direct.tracks());
     let by_sheet = inst.open_nested("GAME.INS").unwrap();
     assert_eq!(by_sheet.tracks().len(), 28);
+}
+
+/// A cue sheet giving an audio track its own Ogg Vorbis file in a folder (GOG's way, `MP3`
+/// as the type): the track is the file as stored, timed from its last page, every page's CRC
+/// checked; described, recognised and imported with the folder kept.
+#[test]
+fn ogg_track_in_a_folder() {
+    let dir = fresh("disc_ogg");
+    std::fs::write(dir.join("game.gog"), raw(&cooked_iso())).unwrap();
+    std::fs::create_dir(dir.join("Music")).unwrap();
+    let ogg = ogg_vorbis(441_000); // ten seconds
+    std::fs::write(dir.join("Music/Track02.ogg"), &ogg).unwrap();
+    std::fs::write(
+        dir.join("game.ins"),
+        "FILE \"game.gog\" BINARY\r\nTRACK 01 MODE1/2352\r\n    INDEX 01 00:00:00\r\n\
+         FILE \"Music\\Track02.OGG\" MP3  \r\n\tTRACK 02 AUDIO\r\n    INDEX 01 00:00:00\r\n",
+    )
+    .unwrap();
+
+    let m = Medium::open(&dir.join("game.ins")).unwrap();
+    let t = m.tracks()[1];
+    assert_eq!(
+        (t.number, t.audio, t.encoding, t.sectors, t.bytes),
+        (2, true, Encoding::Ogg, 750, ogg.len() as u64)
+    );
+    assert_eq!(m.tracks()[0].encoding, Encoding::Sectors);
+    assert_eq!(m.read_track(2).unwrap(), ogg);
+    assert_eq!(m.read("HELLO.TXT").unwrap(), HELLO);
+    assert!(m.files().contains(&dir.join("Music/Track02.ogg")));
+    // The image opens as the same disc.
+    assert_eq!(
+        Medium::open(&dir.join("game.gog")).unwrap().tracks().len(),
+        2
+    );
+
+    // Described by its track (the file's bytes), recognised, imported with Music/ kept.
+    let known = KnownMedium::describe("cd", &m).unwrap();
+    let check = known.files.iter().find(|f| f.track == Some(2)).unwrap();
+    assert_eq!(check.size, Some(ogg.len() as u64));
+    let manifest = Manifest {
+        media: vec![known],
+        sets: Vec::new(),
+    };
+    let report = scan(&dir.join("game.ins"), &manifest).unwrap();
+    assert!(
+        report.found.iter().any(|f| f.id == "cd" && f.usable()),
+        "{report:?}"
+    );
+    let store_dir = fresh("disc_ogg_store");
+    let mut store = Store::open(&store_dir, &manifest).unwrap();
+    let status = store.import(&report, &[0], false, &mut Quiet).unwrap();
+    assert!(store_dir.join("cd/Music/Track02.ogg").is_file());
+    assert!(
+        status.found.iter().any(|f| f.id == "cd" && f.usable()),
+        "{status:?}"
+    );
+
+    // A damaged page is reported, not handed over.
+    let mut bad = ogg.clone();
+    let n = bad.len() - 10;
+    bad[n] ^= 1;
+    std::fs::write(dir.join("Music/Track02.ogg"), &bad).unwrap();
+    let m = Medium::open(&dir.join("game.ins")).unwrap();
+    assert!(matches!(m.read_track(2), Err(Error::Damaged(_))));
+}
+
+/// Audio files other than Ogg Vorbis are refused by name; a path the sheet gives that is not
+/// there is looked for beside the sheet.
+#[test]
+fn audio_files_refused_and_found_beside() {
+    let dir = fresh("disc_audio_files");
+    std::fs::write(dir.join("game.gog"), raw(&cooked_iso())).unwrap();
+    std::fs::write(dir.join("t02.wav"), b"RIFF\0\0\0\0WAVEfmt ").unwrap();
+    std::fs::write(dir.join("t03.ogg"), ogg_vorbis(44100)).unwrap();
+    let sheet = |file: &str| {
+        format!(
+            "FILE \"game.gog\" BINARY\n TRACK 01 MODE1/2352\n  INDEX 01 00:00:00\n\
+             FILE \"{file}\" WAVE\n TRACK 02 AUDIO\n  INDEX 01 00:00:00\n"
+        )
+    };
+    std::fs::write(dir.join("game.cue"), sheet("t02.wav")).unwrap();
+    match Medium::open(&dir.join("game.cue")) {
+        Err(Error::Unsupported(why)) => assert!(why.contains("Ogg Vorbis"), "{why}"),
+        other => panic!("{:?}", other.map(|m| m.tracks().to_vec())),
+    }
+    std::fs::write(dir.join("game.cue"), sheet("D:\\CD\\T03.OGG")).unwrap();
+    let m = Medium::open(&dir.join("game.cue")).unwrap();
+    assert_eq!(
+        (m.tracks()[1].encoding, m.tracks()[1].sectors),
+        (Encoding::Ogg, 75)
+    );
+}
+
+/// Shadows over Riva's GOG installer: its `game.ins` gives tracks 2–13 as Ogg Vorbis files in
+/// `MUSIC/`; each track reads as the installer's file.
+#[test]
+fn real_ogg_tracks_in_an_installer() {
+    const RIVA: &str = "setup_realms_of_arkania_3_-_shadows_over_riva_1.0(a)_(37451).exe";
+    let Some(path) = std::env::var_os("UNI_ASSETS_SAMPLES")
+        .map(|d| PathBuf::from(d).join(RIVA))
+        .filter(|p| p.exists())
+    else {
+        eprintln!("skipped: no {RIVA} in UNI_ASSETS_SAMPLES");
+        return;
+    };
+    let installer = Medium::open(&path).unwrap();
+    let disc = installer.open_nested("game.ins").unwrap();
+    let tracks = disc.tracks();
+    assert_eq!(tracks.len(), 13);
+    assert_eq!(tracks[0].encoding, Encoding::Sectors);
+    assert!(
+        tracks[1..]
+            .iter()
+            .all(|t| t.audio && t.encoding == Encoding::Ogg && t.sectors > 75 * 60)
+    );
+    assert_eq!(
+        disc.read_track(2).unwrap(),
+        installer.read("MUSIC/Track02.ogg").unwrap()
+    );
+    assert!(disc.entry("DATA/CHAPT00S.SMK").is_some());
 }

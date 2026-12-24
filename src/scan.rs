@@ -221,7 +221,7 @@ impl Hashes<'_, '_, '_> {
             let Some(t) = self.m.tracks().iter().find(|t| t.number == n) else {
                 return Some(format!("no track {n}"));
             };
-            if f.size.is_some_and(|s| s != t.sectors * 2352) {
+            if f.size.is_some_and(|s| s != t.bytes) {
                 return Some(format!("track {n} has the wrong length"));
             }
             return self.part(Part::Track(n), f, &label);

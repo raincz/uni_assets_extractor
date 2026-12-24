@@ -29,22 +29,30 @@
 - ISO 9660 level 1 file access on the first data track, every raw Mode 1 sector's EDC
   checked.
 - Tracks listed; any track out as its raw sectors (audio: PCM) to a writer.
+- Audio tracks in files of their own (2026-12-24, for Shadows over Riva's GOG release: `FILE
+  "Music\Track02.OGG" MP3`): Ogg Vorbis handed over as the file it is (`Encoding::Ogg`), not
+  decoded; its length from its last page, every page's CRC checked. `FILE` paths keep their
+  folders (the name alone beside the sheet as a fallback), and an import keeps them.
 - A disc inside an installer opens as a medium of its own, finding its cue sheet inside the
   installer too.
 - Tested on three dumps of one disc (CloneCD, cooked ISO, GOG's raw image with `.ins`), the
   GOG installer holding the raw image, and a disc made in the test (multi-`FILE` sheet,
   stored pregap, damaged sector, missing image).
 - Not yet, until a game needs it: Joliet and Rock Ridge names, multi-session discs, Mode 2
-  Form 2 files, `WAVE`/`MOTOROLA` files in cue sheets. (Hashing a track, or a range of
+  Form 2 files, audio files other than Ogg Vorbis (WAVE, FLAC, MP3) and `MOTOROLA` images in
+  cue sheets. (Hashing a track, or a range of
   one, is in the manifest since: see docs/manifest.md, "Partial content".)
 
 ## Open problems
-- **Nested media are held in memory.** A medium inside another (a disc image in an
-  installer) is read whole into memory when opened, and stays there while it is open: 400
-  MB for one port's disc. Both ports read their media only while baking their own assets,
-  never while playing, so this costs memory once per bake, which is acceptable today. If a
-  game ever plays straight from the media, revisit: random access into the installer's
-  parts, or a temporary file.
+- **Media are held in memory, and it is getting heavier.** Three costs add up while a
+  medium is open: an installer EXE is read whole (1.4 GB for Wizardry 8); a medium nested
+  in another (a disc image in an installer) is read whole too (400 MB for one port's disc);
+  and a plain Inno installer keeps every solid chunk `innospect` decompresses (Wizardry 7:
+  820 MiB peak, EXE included). Both current ports read their media only while baking their
+  own assets, so this costs memory once per bake, acceptable so far; the next series' larger
+  releases make it the most pressing open problem. The way out: read files on demand rather
+  than whole (the EXE, then random access into an installer's parts, or a temporary file for
+  a nested image), and let go of decompressed chunks once a scan or extraction is done.
 
 ## M4: one entry point (done 2026-12-23)
 - `Medium::open(path)` over every kind, nested media, and over them the game's manifest,
