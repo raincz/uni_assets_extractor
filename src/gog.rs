@@ -17,8 +17,10 @@
 //! error on these). So a plain single-slice chunk is sliced here directly: setup-1 + the
 //! entry's offset, the 4-byte `zlb\x1a` magic, then the file at its offset in the chunk.
 //! Where each part lies is worked out once, at parse time. Anything else goes through
-//! `innospect`, which borrows the bytes: it is parsed again for such a read, as the
-//! installer owns its bytes and keeps no borrowing parser.
+//! `innospect`, whose parser is kept beside the bytes it borrows: it caches every chunk it
+//! decompresses, so the files of a solid LZMA chunk (plain Inno installers) are not each
+//! unpacked from the chunk's start again. The cost is memory: a decompressed chunk stays
+//! while the installer is open.
 //!
 //! **Not yet:** external slices (`setup-1.bin`, `setup-2.bin`, … beside the EXE, used by the
 //! larger releases): `innospect` 0.2.0 refuses them (`ExternalSlice`) and this module reports
@@ -62,9 +64,20 @@ enum Stored {
     Damaged(&'static str),
 }
 
+type Inno<'a> = innospect::InnoInstaller<'a>;
+
+self_cell::self_cell!(
+    /// The installer's bytes and `innospect`'s parser over them.
+    struct Parsed {
+        owner: Blob,
+        #[covariant]
+        dependent: Inno,
+    }
+);
+
 /// A GOG (or plain Inno) installer, parsed: its file list, and the means to unpack any file.
 pub(crate) struct Installer {
-    data: Blob,
+    parsed: Parsed,
     entries: Vec<Entry>,
     sources: Vec<Source>,
     gog: bool,
@@ -74,15 +87,18 @@ pub(crate) struct Installer {
 impl Installer {
     /// Parse the installer EXE's bytes (the whole file).
     pub fn parse(data: Blob) -> Result<Self> {
-        let inst = innospect::InnoInstaller::from_bytes(&data).map_err(|e| {
-            Error::Unsupported(format!(
-                "not an Inno Setup installer this version reads ({e})"
-            ))
+        let parsed = Parsed::try_new(data, |data| {
+            innospect::InnoInstaller::from_bytes(data).map_err(|e| {
+                Error::Unsupported(format!(
+                    "not an Inno Setup installer this version reads ({e})"
+                ))
+            })
         })?;
-        let mut found = gog_entries(&inst, &data)?;
+        let (data, inst) = (parsed.borrow_owner(), parsed.borrow_dependent());
+        let mut found = gog_entries(inst, data)?;
         let gog = !found.is_empty();
         if !gog {
-            found = plain_entries(&inst);
+            found = plain_entries(inst);
         }
         let v = inst.version();
         let mut details = vec![("inno setup", format!("{}.{}.{}.{}", v.a, v.b, v.c, v.d))];
@@ -110,10 +126,9 @@ impl Installer {
                 "their {app} destinations".into()
             },
         ));
-        drop(inst);
         let (entries, sources) = found.into_iter().unzip();
         Ok(Installer {
-            data,
+            parsed,
             entries,
             sources,
             gog,
@@ -136,7 +151,7 @@ impl Installer {
 
     /// The installer's own bytes.
     pub fn bytes(&self) -> &[u8] {
-        &self.data
+        self.parsed.borrow_owner()
     }
 
     /// Entry `i`, unpacked into `w` as it streams, every part's and the whole file's MD5 and
@@ -162,11 +177,10 @@ impl Installer {
                             parts.len()
                         ))
                     };
-                    let inst;
                     let mut raw: Box<dyn std::io::Read + '_> = match p.at {
-                        Stored::Slice(a, b) => Box::new(&self.data[a..b]),
+                        Stored::Slice(a, b) => Box::new(&self.bytes()[a..b]),
                         Stored::Inno => {
-                            inst = self.reparse()?;
+                            let inst = self.inno();
                             Box::new(inst.extract(&inst.files()[p.index]).map_err(inno_error)?)
                         }
                         Stored::External => return Err(external_slices()),
@@ -202,7 +216,7 @@ impl Installer {
                 }
             }
             Source::Plain(index) => {
-                let inst = self.reparse()?;
+                let inst = self.inno();
                 let mut r = inst.extract(&inst.files()[*index]).map_err(inno_error)?;
                 pump(&mut r, w, progress, done, total, &mut |_| {}, &|err| {
                     Error::Damaged(format!("{}: {err}", e.path))
@@ -212,9 +226,9 @@ impl Installer {
         Ok(())
     }
 
-    /// `innospect`'s view again, for the reads only it can do (it parsed once already).
-    fn reparse(&self) -> Result<innospect::InnoInstaller<'_>> {
-        innospect::InnoInstaller::from_bytes(&self.data).map_err(inno_error)
+    /// `innospect`'s parser, for the reads only it can do (its chunk cache shared by all).
+    fn inno(&self) -> &Inno<'_> {
+        self.parsed.borrow_dependent()
     }
 }
 
